@@ -158,7 +158,10 @@ def load_config(path: Path) -> OmniusConfig:
         planner_dayprep_mode = runner_section.get("planner_dayprep_mode", DEFAULT_PLANNER_DAYPREP_MODE)
         global_config = GlobalConfig(**data["global"])
         capabilities = CapabilityConfig(**data["capabilities"])
-        repos = [RepoConfig(**repo) for repo in data.get("repos", [])]
+        repo_entries = data.get("repos", [])
+        if not isinstance(repo_entries, list):
+            raise TypeError("expected repos to be an array of tables")
+        repos = [RepoConfig(**repo) for repo in repo_entries]
         _validate_config_types(global_config, runner_default, planner_dayprep_mode, capabilities, repos)
     except (KeyError, TypeError) as exc:
         raise ConfigError(f"Invalid config structure in {path}") from exc

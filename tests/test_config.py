@@ -221,6 +221,16 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(ConfigError, r"^Invalid config structure in "):
                 load_config(home / "omnius.toml")
 
+    def test_load_config_rejects_repos_that_are_not_an_array(self) -> None:
+        for repos in ('""', "{}"):
+            with self.subTest(repos=repos):
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "omnius.toml"
+                    path.write_text(f"repos = {repos}\n" + self._valid_config_text())
+
+                    with self.assertRaisesRegex(ConfigError, r"^Invalid config structure in "):
+                        load_config(path)
+
     def test_load_config_wraps_missing_file_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
