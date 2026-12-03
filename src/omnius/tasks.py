@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+import os
 from pathlib import Path
 import re
-import shutil
 
 from omnius.config import SUPPORTED_RUNNERS
 
@@ -509,7 +509,13 @@ def _relocate_local_task(
         raise ValueError(f"Could not find active tasks.md entry for {task_id} / {filename}")
 
     destination_path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(source_path), str(destination_path))
+    # Both paths are within the workspace; linking fails atomically on a collision.
+    os.link(source_path, destination_path)
+    try:
+        source_path.unlink()
+    except OSError:
+        destination_path.unlink()
+        raise
 
     active_body = "\n".join(remaining_active_lines).strip("\n")
     completed_body = after_completed.rstrip("\n")

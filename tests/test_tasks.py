@@ -490,6 +490,28 @@ class RecurringTaskParsingTests(unittest.TestCase):
 
 
 class TaskCommandHelperTests(unittest.TestCase):
+    def test_task_relocation_does_not_overwrite_an_existing_destination(self) -> None:
+        for subdirectory in ("completed", "pending_approval"):
+            with self.subTest(subdirectory=subdirectory):
+                with tempfile.TemporaryDirectory() as tmp:
+                    home = Path(tmp) / ".omnius"
+                    bootstrap_workspace(home)
+                    entry = add_local_task(home=home, title="Current task", repo_slug="example", body="Current body")
+                    original_body = entry.path.read_text()
+                    original_index = (home / "tasks.md").read_text()
+                    destination = home / "tasks" / subdirectory / entry.filename
+                    destination.write_text("Previously saved task")
+
+                    with self.assertRaises(FileExistsError):
+                        if subdirectory == "completed":
+                            complete_local_task(home=home, task_id=entry.task_id)
+                        else:
+                            move_local_task_to_pending_approval(home=home, task_id=entry.task_id, filename=entry.filename)
+
+                    self.assertEqual(destination.read_text(), "Previously saved task")
+                    self.assertEqual(entry.path.read_text(), original_body)
+                    self.assertEqual((home / "tasks.md").read_text(), original_index)
+
     def test_task_titles_with_section_names_survive_add_list_and_complete(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / ".omnius"
