@@ -159,6 +159,8 @@ Each pipeline run bootstraps the workspace, validates config, checks runner avai
 
 Preflight rejects unsafe run conditions such as dirty repos, merge or rebase state, unwritable runtime paths, missing runner commands, and low disk space. Pipeline budgets, task budgets, and consecutive-failure limits are enforced from `omnius.toml`.
 
+The pipeline time budget includes preflight, planning, worktree preparation, workers, and day prep. No new agent call starts after it is exhausted; day prep uses a local fallback brief when no time remains. Planner and day-prep calls are limited to ten minutes or the remaining pipeline time, whichever is shorter. Cleanup may continue after the deadline so worker processes and worktrees are handled safely.
+
 Omnius only archives a task after the worker reports a durable result, such as a committed task branch or PR URL.
 
 ## Development

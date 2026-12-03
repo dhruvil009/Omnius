@@ -40,6 +40,8 @@ def run_dayprep(
     (journal_dir / "dayprep_prompt.md").write_text(prompt, encoding="utf-8")
     latest_brief_path = workspace_home / "daily_brief.md"
     try:
+        if runner.text_timeout_seconds <= 0:
+            raise TimeoutError("Pipeline time budget exhausted before day prep")
         invocation = runner.invoke_dayprep(task_id="dayprep-run", prompt=prompt)
         brief_text = invocation.brief_markdown
         if not brief_text.strip():

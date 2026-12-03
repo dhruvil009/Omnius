@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+import time
 from zoneinfo import ZoneInfo
 
 from omnius.config import ConfigError, RepoConfig, load_config
@@ -385,6 +386,8 @@ def run_command(_args: argparse.Namespace) -> int:
         return 1
     runner = get_runner(config.runner.default, planner_dayprep_mode=config.runner.planner_dayprep_mode)
 
+    pipeline_started_at = time.monotonic()
+    pipeline_deadline = pipeline_started_at + config.global_config.pipeline_budget_minutes * 60.0
     run_started_at = datetime.now(ZoneInfo(config.global_config.timezone))
     run_date = run_started_at.strftime("%Y-%m-%d")
     journal_dir = _allocate_journal_dir(workspace_paths.journal_dir, run_started_at)
@@ -497,6 +500,9 @@ def run_command(_args: argparse.Namespace) -> int:
             (journal_dir / "planner_prompt.md").write_text(planner_prompt, encoding="utf-8")
 
             planner_started_at = datetime.now().astimezone()
+            runner.text_timeout_seconds = max(0.0, min(600.0, pipeline_deadline - time.monotonic()))
+            if runner.text_timeout_seconds <= 0:
+                raise TimeoutError("Pipeline time budget exhausted before planning")
             planner_invocation = runner.invoke_planner(task_id="milestone-1-run", prompt=planner_prompt)
             planner_ended_at = datetime.now().astimezone()
             synthesized_planner_response = _build_manifest_response(
@@ -562,11 +568,13 @@ def run_command(_args: argparse.Namespace) -> int:
                 journal_dir=journal_dir,
                 dispatch_log_path=dispatch_log_path,
                 planner_usage=planner_invocation.usage,
+                pipeline_started_at=pipeline_started_at,
                 worker_observer=lambda pid, pgid: pipeline_lock.update_worker(
                     active_worker_pid=pid,
                     active_worker_pgid=pgid,
                 ),
             )
+            runner.text_timeout_seconds = max(0.0, min(600.0, pipeline_deadline - time.monotonic()))
             dayprep_result = run_dayprep(
                 runner=runner,
                 workspace_home=workspace_home,
