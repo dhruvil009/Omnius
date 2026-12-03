@@ -61,6 +61,37 @@ class UnhealthyExplodingRunner(UnhealthyRunner):
 
 
 class PreflightTests(unittest.TestCase):
+    def test_run_preflight_reports_disk_errors_without_losing_filesystem_diagnostics(self) -> None:
+        for check_filesystem, abort_reason in ((False, "disk"), (True, "filesystem")):
+            with self.subTest(check_filesystem=check_filesystem):
+                with tempfile.TemporaryDirectory() as tmp:
+                    repo_path = Path(tmp)
+                    workspace_home = repo_path / "blocked-home"
+                    workspace_home.write_text("not a directory\n", encoding="utf-8")
+                    journal_dir = workspace_home / "journal"
+
+                    result = run_preflight(
+                        runner=HealthyRunner(),
+                        repo_path=repo_path,
+                        capability_policy={},
+                        check_github=False,
+                        check_filesystem=check_filesystem,
+                        check_disk=True,
+                        workspace_home=workspace_home,
+                        journal_dir=journal_dir,
+                        git_check=CommandCheck(name="git", ok=True, detail="2.45.0"),
+                        repo_check=RepoCheck(path=repo_path, exists=True, is_git_repo=True),
+                    )
+
+                    self.assertFalse(result.ok)
+                    self.assertEqual(result.abort_reason, abort_reason)
+                    self.assertFalse(result.payload["disk"]["ok"])
+                    self.assertEqual(result.payload["disk"]["free_bytes"], 0)
+                    self.assertIn(str(journal_dir), result.payload["disk"]["detail"])
+                    if check_filesystem:
+                        self.assertFalse(result.payload["filesystem"]["ok"])
+                        self.assertIn(str(journal_dir), result.payload["filesystem"]["detail"])
+
     def test_filesystem_probe_preserves_existing_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             workspace_home = Path(tmp) / "workspace"

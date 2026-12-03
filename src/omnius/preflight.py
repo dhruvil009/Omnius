@@ -155,7 +155,16 @@ def _default_filesystem_check(*, workspace_home: Path | None, journal_dir: Path 
 
 
 def _default_disk_space_check(*, path: Path, min_free_bytes: int) -> DiskSpaceCheck:
-    usage = shutil.disk_usage(path)
+    try:
+        usage = shutil.disk_usage(path)
+    except OSError as exc:
+        return DiskSpaceCheck(
+            path=path,
+            ok=False,
+            free_bytes=0,
+            min_free_bytes=min_free_bytes,
+            detail=f"Unable to check disk space at {path}: {exc}",
+        )
     ok = usage.free >= min_free_bytes
     detail = f"{usage.free} bytes free; minimum {min_free_bytes}"
     return DiskSpaceCheck(path=path, ok=ok, free_bytes=usage.free, min_free_bytes=min_free_bytes, detail=detail)
