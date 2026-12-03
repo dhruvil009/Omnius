@@ -83,7 +83,7 @@ def _render_recurring_tasks_section(
     sections: list[str] = []
     if suspect_path is not None:
         sections.append(
-            "WARNING: recurring state was quarantined due to corrupt JSON; using empty state.\n"
+            "WARNING: invalid recurring state was quarantined; using empty state.\n"
             f"Suspect file: {suspect_path.name}"
         )
     if not entries:

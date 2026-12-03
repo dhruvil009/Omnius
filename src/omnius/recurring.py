@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import tempfile
 
 from omnius.tasks import RecurringTaskEntry
@@ -34,15 +33,33 @@ def load_recurring_state(
     state_path = _state_path(home)
     try:
         payload = json.loads(state_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+        _validate_recurring_state(payload)
+    except ValueError as exc:
         if not quarantine_corrupt:
-            raise ValueError("Recurring state file is not valid JSON") from exc
+            if isinstance(exc, json.JSONDecodeError):
+                raise ValueError("Recurring state file is not valid JSON") from exc
+            if isinstance(exc, UnicodeDecodeError):
+                raise ValueError("Recurring state file is not valid UTF-8") from exc
+            raise
         _quarantine_corrupt_state(state_path, quarantined_at=quarantined_at)
         return {}
 
+    return payload
+
+
+def _validate_recurring_state(payload: object) -> None:
     if not isinstance(payload, dict):
         raise ValueError("Recurring state file must contain a JSON object")
-    return payload
+    for task_id, state_entry in payload.items():
+        if not isinstance(state_entry, dict):
+            raise ValueError(f"Recurring state entry '{task_id}' must be a JSON object")
+        try:
+            for key in ("last_attempted", "last_succeeded", "quarantined_until"):
+                _parse_state_datetime(state_entry, key)
+            _parse_state_status(state_entry, "last_status")
+            _parse_consecutive_failures(state_entry)
+        except ValueError as exc:
+            raise ValueError(f"Recurring state entry '{task_id}': {exc}") from exc
 
 
 def save_recurring_state(home: Path, state: dict[str, dict[str, object]]) -> None:
@@ -104,8 +121,17 @@ def _state_path(home: Path) -> Path:
 
 def _quarantine_corrupt_state(state_path: Path, *, quarantined_at: datetime | None) -> None:
     timestamp = (quarantined_at or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    suspect_path = state_path.with_name(f"{state_path.name}.suspect.{timestamp}")
-    shutil.move(str(state_path), str(suspect_path))
+    original_bytes = state_path.read_bytes()
+    suffix = 0
+    while True:
+        name = f"{state_path.name}.suspect.{timestamp}" + (f".{suffix}" if suffix else "")
+        suspect_path = state_path.with_name(name)
+        try:
+            with suspect_path.open("xb") as handle:
+                handle.write(original_bytes)
+            break
+        except FileExistsError:
+            suffix += 1
     state_path.write_text("{}", encoding="utf-8")
 
 

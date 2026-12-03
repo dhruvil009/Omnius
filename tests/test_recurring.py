@@ -72,6 +72,63 @@ class RecurringStateTests(unittest.TestCase):
         self.assertEqual(suspect_name, "recurring_state.json.suspect.20260506T070809Z")
         self.assertEqual(suspect_contents, "{not-json")
 
+    def test_load_recurring_state_quarantines_invalid_shapes_and_fields(self) -> None:
+        invalid_states = (
+            b'[]\r\n',
+            b'{"R00001": null}\n',
+            b'{"R00001": []}\n',
+            b'{"R00001": {"last_attempted": 123}}\n',
+            b'{"R00001": {"last_succeeded": "2026-02-30"}}\n',
+            b'{"R00001": {"quarantined_until": "not-a-date"}}\n',
+            b'{"R00001": {"last_status": []}}\n',
+            b'{"R00001": {"consecutive_failures": true}}\n',
+            b'{"R00001": {"consecutive_failures": -1}}\n',
+            b'\xff\r\n',
+        )
+        for original_bytes in invalid_states:
+            with self.subTest(state=original_bytes), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp) / ".omnius"
+                bootstrap_workspace(home)
+                state_path = home / "state" / "recurring_state.json"
+                state_path.write_bytes(original_bytes)
+
+                state = load_recurring_state(home, quarantine_corrupt=True)
+
+                self.assertEqual(state, {})
+                self.assertEqual(load_recurring_state(home), {})
+                suspect_files = list(state_path.parent.glob("recurring_state.json.suspect.*"))
+                self.assertEqual(len(suspect_files), 1)
+                self.assertEqual(suspect_files[0].read_bytes(), original_bytes)
+
+    def test_load_recurring_state_rejects_invalid_entries_without_quarantine(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".omnius"
+            bootstrap_workspace(home)
+            state_path = home / "state" / "recurring_state.json"
+            original_bytes = b'{"R00001": null}\r\n'
+            state_path.write_bytes(original_bytes)
+
+            with self.assertRaisesRegex(ValueError, "R00001.*JSON object"):
+                load_recurring_state(home)
+
+            self.assertEqual(state_path.read_bytes(), original_bytes)
+            self.assertEqual(list(state_path.parent.glob("recurring_state.json.suspect.*")), [])
+
+    def test_quarantine_preserves_each_original_when_timestamps_collide(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".omnius"
+            bootstrap_workspace(home)
+            state_path = home / "state" / "recurring_state.json"
+            when = datetime(2026, 5, 6, 7, 8, 9, tzinfo=timezone.utc)
+            originals = (b'{first-invalid\r\n', b'{second-invalid\n')
+            for original_bytes in originals:
+                state_path.write_bytes(original_bytes)
+                load_recurring_state(home, quarantine_corrupt=True, quarantined_at=when)
+
+            suspect_files = list(state_path.parent.glob("recurring_state.json.suspect.*"))
+            self.assertEqual(len(suspect_files), 2)
+            self.assertEqual({path.read_bytes() for path in suspect_files}, set(originals))
+
 
 class RecurringDueCheckTests(unittest.TestCase):
     def test_filter_due_recurring_task_entries_uses_schedule_and_state(self) -> None:
