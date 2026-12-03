@@ -60,7 +60,8 @@ class RunnerCommandTests(unittest.TestCase):
 
         command = runner.build_worker_command(request)
 
-        self.assertEqual(command[:2], ["codex", "exec"])
+        self.assertEqual(command[:4], ["codex", "--ask-for-approval", "never", "exec"])
+        self.assertEqual(command[command.index("--sandbox") + 1], "workspace-write")
         self.assertIn("--cd", command)
         self.assertIn("--output-schema", command)
         self.assertIn(str(request.worktree_path), command)
@@ -152,7 +153,26 @@ class RunnerCommandTests(unittest.TestCase):
         self.assertEqual(invocation.plan_text, "Plan from fake codex")
         self.assertIsNotNone(invocation.command)
         self.assertEqual(invocation.command[0], str(fake_codex))
-        self.assertIn("exec", invocation.command)
+        self.assertEqual(invocation.command[1:4], ["--ask-for-approval", "never", "exec"])
+        self.assertEqual(invocation.command[invocation.command.index("--sandbox") + 1], "read-only")
+
+    def test_real_codex_dayprep_uses_global_approval_flag_with_read_only_sandbox(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_codex = self._write_fake_runner(
+                Path(tmp),
+                "fake-codex",
+                version="codex 1.2.3",
+                output='{"brief_markdown":"# Day prep"}',
+            )
+            with patch.dict(os.environ, {"OMNIUS_CODEX_BIN": str(fake_codex)}, clear=False):
+                invocation = CodexRunner(planner_dayprep_mode="real").invoke_dayprep(
+                    task_id="dayprep-run",
+                    prompt="Compile brief",
+                )
+
+        self.assertEqual(invocation.brief_markdown, "# Day prep")
+        self.assertEqual(invocation.command[1:4], ["--ask-for-approval", "never", "exec"])
+        self.assertEqual(invocation.command[invocation.command.index("--sandbox") + 1], "read-only")
 
     def test_real_claude_dayprep_normalizes_content_fixture_and_records_command(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

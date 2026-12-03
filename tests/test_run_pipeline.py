@@ -762,6 +762,11 @@ class RunPipelineTests(unittest.TestCase):
                     echo "codex 1.2.3"
                     exit 0
                 fi
+                [ "$1" = "--ask-for-approval" ] && [ "$2" = "never" ] || {
+                    echo "expected global --ask-for-approval never before exec" >&2
+                    exit 12
+                }
+                shift 2
                 [ "$1" = "exec" ] || {
                     echo "expected exec mode" >&2
                     exit 10
@@ -786,11 +791,8 @@ class RunPipelineTests(unittest.TestCase):
                             }
                             ;;
                         --ask-for-approval)
-                            shift
-                            [ "$1" = "never" ] || {
-                                echo "unexpected approval mode: $1" >&2
-                                exit 12
-                            }
+                            echo "unexpected argument --ask-for-approval after exec" >&2
+                            exit 12
                             ;;
                         --output-schema)
                             shift

@@ -102,13 +102,13 @@ class CodexRunner(RunnerAdapter):
     def build_worker_command(self, request: WorkerRequest) -> list[str]:
         return [
             self._executable(),
+            "--ask-for-approval",
+            "never",
             "exec",
             "--cd",
             str(request.worktree_path),
             "--sandbox",
             "workspace-write",
-            "--ask-for-approval",
-            "never",
             "--output-schema",
             str(load_worker_result_schema_path()),
             request.prompt,
@@ -117,11 +117,11 @@ class CodexRunner(RunnerAdapter):
     def _build_text_command(self, prompt: str) -> list[str]:
         return [
             self._executable(),
+            "--ask-for-approval",
+            "never",
             "exec",
             "--sandbox",
             "read-only",
-            "--ask-for-approval",
-            "never",
             prompt,
         ]
 
