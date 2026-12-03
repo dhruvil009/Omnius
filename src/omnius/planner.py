@@ -142,7 +142,7 @@ def choose_planner_response_with_metadata(
         )
     if task_time_limits:
         for task in manifest["tasks"]:
-            limit = task_time_limits.get(task["source_ref"])
+            limit = task_time_limits.get(str(PurePosixPath(task["source_ref"])))
             if limit is not None:
                 task["max_time_minutes"] = min(task["max_time_minutes"], limit)
         planner_output = json.dumps(manifest, indent=2) + "\n"

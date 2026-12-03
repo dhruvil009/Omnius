@@ -482,11 +482,14 @@ class PlannerTests(unittest.TestCase):
             local_entries=[LocalTaskEntry("O00001", "O00001_quick.md", "---\ntitle: Quick\nrepo: example\n---\n")],
             recurring_entries=[], default_task_budget_minutes=120,
         )
-        for planner_budget, expected in ((120, 5), (2, 2)):
-            with self.subTest(planner_budget=planner_budget):
+        for source_ref, planner_budget, expected in (
+            ("tasks/O00001_quick.md", 120, 5), ("tasks/O00001_quick.md", 2, 2),
+            ("tasks/./O00001_quick.md", 120, 5), ("tasks//O00001_quick.md", 120, 5),
+        ):
+            with self.subTest(source_ref=source_ref, planner_budget=planner_budget):
                 response = json.dumps({
                     "run_date": "2026-12-02", "journal_dir": "/tmp/journal", "summary": "Work",
-                    "tasks": [{**tasks[0], "max_time_minutes": planner_budget}], "skipped": [], "notes": "",
+                    "tasks": [{**tasks[0], "source_ref": source_ref, "max_time_minutes": planner_budget}], "skipped": [], "notes": "",
                 })
                 selection = choose_planner_response_with_metadata(
                     planner_output=response, fallback_manifest_response="unused",
