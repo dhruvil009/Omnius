@@ -14,10 +14,35 @@ from omnius.runners import (
     load_worker_result_schema_path,
     load_worker_result_schema_text,
 )
-from omnius.runners.base import normalize_runner_text_output
+from omnius.runners.base import UsageStats, normalize_runner_text_output, parse_usage_stats, usage_stats_to_dict
 
 
 class RunnerCommandTests(unittest.TestCase):
+    def test_usage_rejects_negative_and_nonfinite_costs(self) -> None:
+        for cost in (-0.01, float("nan"), float("inf"), -float("inf"), 10 ** 1000):
+            with self.subTest(cost=cost), self.assertRaisesRegex(ValueError, "cost_usd"):
+                parse_usage_stats({"cost_usd": cost})
+
+    def test_usage_rejects_negative_token_and_turn_counts(self) -> None:
+        for field in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_create_tokens", "turns"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                parse_usage_stats({field: -1})
+
+    def test_usage_preserves_zero_and_unknown_metrics(self) -> None:
+        zero_usage = {
+            "cost_usd": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_create_tokens": 0,
+            "turns": 0,
+        }
+
+        self.assertEqual(usage_stats_to_dict(parse_usage_stats(zero_usage)), zero_usage)
+        self.assertIsNone(parse_usage_stats(None))
+        self.assertEqual(parse_usage_stats({"cost_usd": None, "input_tokens": None}), UsageStats())
+        self.assertEqual(parse_usage_stats({"future_provider_metric": 1}), UsageStats())
+
     def test_worker_result_schema_resource_loads(self) -> None:
         schema = load_worker_result_schema()
         path = load_worker_result_schema_path()

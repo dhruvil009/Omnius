@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import subprocess
 from pathlib import Path
@@ -277,6 +278,8 @@ def _coerce_optional_int(value: object, field_name: str) -> int | None:
         return None
     if type(value) is not int:
         raise ValueError(f"Usage field '{field_name}' must be an integer")
+    if value < 0:
+        raise ValueError(f"Usage field '{field_name}' must be a non-negative integer")
     return value
 
 
@@ -285,7 +288,13 @@ def _coerce_optional_number(value: object, field_name: str) -> float | None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"Usage field '{field_name}' must be a number")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"Usage field '{field_name}' must be a finite non-negative number") from exc
+    if not math.isfinite(number) or number < 0:
+        raise ValueError(f"Usage field '{field_name}' must be a finite non-negative number")
+    return number
 
 
 def _coerce_optional_string(value: object, field_name: str) -> str | None:
