@@ -1,5 +1,7 @@
+import json
 import plistlib
 import subprocess
+import sys
 import tempfile
 import unittest
 import venv
@@ -20,7 +22,84 @@ from omnius.scheduler import (
 )
 
 
+def _cron_command_and_input(command: str) -> tuple[str, str]:
+    # crontab(5) parses percent signs before invoking the shell. Preserve
+    # backslashes except the one escaping %, as Cronie's do_command.c does:
+    # https://github.com/cronie-crond/cronie/blob/master/src/do_command.c
+    shell_command: list[str] = []
+    escaped = False
+    for index, character in enumerate(command):
+        if escaped:
+            if character == "%":
+                shell_command.pop()
+            shell_command.append(character)
+            escaped = False
+        elif character == "%":
+            return "".join(shell_command), command[index + 1:]
+        else:
+            shell_command.append(character)
+            escaped = character == "\\"
+    return "".join(shell_command), ""
+
+
 class CronSchedulerTests(unittest.TestCase):
+    def test_cron_execution_preserves_percent_backslashes_spaces_and_quotes(self) -> None:
+        for special in ("plain space's", "50%", r"one\%", r"two\\%", r"three\\\%", r"%\%"):
+            with self.subTest(special=special):
+                with tempfile.TemporaryDirectory() as tmp:
+                    home = Path(tmp) / special
+                    (home / "logs").mkdir(parents=True)
+                    executable = Path(tmp) / ("python-" + special)
+                    executable.symlink_to(sys.executable)
+                    path_env = f"{Path(tmp) / ('bin-' + special)}:/usr/bin:/bin"
+                    arguments = ["", special, "%", r"\%", r"\\%", "$HOME; $(false)"]
+                    code = (
+                        "import json, os, sys; "
+                        "print(json.dumps({'argv': sys.argv[1:], 'home': os.environ['OMNIUS_HOME'], "
+                        "'path': os.environ['PATH'], 'timezone': os.environ['TZ']}))"
+                    )
+                    block = render_cron_block(
+                        "0 21 * * *",
+                        [str(executable), "-c", code, *arguments],
+                        workspace_home=home,
+                        timezone="UTC",
+                        path_env=path_env,
+                    )
+                    cron_command = block.splitlines()[1].split(maxsplit=5)[5]
+                    shell_command, stdin = _cron_command_and_input(cron_command)
+                    self.assertEqual(stdin, "", "Cron treated part of the command as stdin")
+
+                    result = subprocess.run(
+                        ["/bin/sh", "-c", shell_command],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    output = json.loads((home / "logs" / "omnius-cron.log").read_text(encoding="utf-8"))
+                    self.assertEqual(output, {"argv": arguments, "home": str(home), "path": path_env, "timezone": "UTC"})
+
+    def test_cron_rejects_line_breaks_and_nul_in_commands_and_environment(self) -> None:
+        for character in ("\n", "\r", "\x00"):
+            for field in ("command", "workspace_home", "path_env", "timezone"):
+                with self.subTest(character=character, field=field):
+                    values = {
+                        "command": ["omnius", "run"],
+                        "workspace_home": Path("/tmp/workspace"),
+                        "path_env": "/usr/bin:/bin",
+                        "timezone": "UTC",
+                    }
+                    invalid = "value" + character + "* * * * * injected-command"
+                    if field == "command":
+                        values[field] = [invalid, "run"]
+                    elif field == "workspace_home":
+                        values[field] = Path(invalid)
+                    else:
+                        values[field] = invalid
+                    with self.assertRaises(ValueError):
+                        render_cron_block("0 21 * * *", **values)
+
     def test_scheduler_preserves_virtualenv_interpreter(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             environment = Path(tmp) / "venv"

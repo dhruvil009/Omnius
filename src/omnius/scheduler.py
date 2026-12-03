@@ -62,7 +62,7 @@ def render_cron_block(
     path_env: str | None = None,
 ) -> str:
     validate_cron_schedule(schedule)
-    command_text = " ".join(shlex.quote(part) for part in command)
+    command_text = " ".join(_quote_cron_value(part) for part in command)
     if workspace_home is None or timezone is None:
         run_text = f"cd $HOME && {command_text} >> $HOME/.omnius/logs/omnius-cron.log 2>&1"
     else:
@@ -72,16 +72,24 @@ def render_cron_block(
             timezone=timezone,
             path_env=path_env,
         )
-        env_text = " ".join(f"{key}={shlex.quote(value)}" for key, value in sorted(scheduler_env.items()))
+        env_text = " ".join(f"{key}={_quote_cron_value(value)}" for key, value in sorted(scheduler_env.items()))
         run_text = (
-            f"cd {shlex.quote(str(home))} && env {env_text} {command_text} "
-            f">> {shlex.quote(str(home / 'logs' / 'omnius-cron.log'))} 2>&1"
+            f"cd {_quote_cron_value(str(home))} && env {env_text} {command_text} "
+            f">> {_quote_cron_value(str(home / 'logs' / 'omnius-cron.log'))} 2>&1"
         )
     return (
         f"{MANAGED_CRON_BEGIN}\n"
         f"{schedule} {run_text}\n"
         f"{MANAGED_CRON_END}\n"
     )
+
+
+def _quote_cron_value(value: str) -> str:
+    if any(character in value for character in ("\r", "\n", "\x00")):
+        raise ValueError("Cron command and environment values must stay on one line without NUL bytes")
+    # Cron handles percent escapes before the shell handles quotes. Quoting
+    # each fragment keeps an existing trailing backslash away from our escape.
+    return r"\%".join(shlex.quote(fragment) for fragment in value.split("%"))
 
 
 def replace_managed_cron_block(
