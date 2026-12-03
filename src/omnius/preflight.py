@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Optional
 
 from omnius.runners.base import RunnerAdapter
@@ -146,9 +147,8 @@ def _default_filesystem_check(*, workspace_home: Path | None, journal_dir: Path 
     for path in (journal_dir, workspace_home / "logs", workspace_home / "state"):
         try:
             path.mkdir(parents=True, exist_ok=True)
-            probe_path = path / ".omnius-write-test"
-            probe_path.write_text("ok\n", encoding="utf-8")
-            probe_path.unlink()
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path, prefix=".omnius-write-test-") as probe:
+                probe.write("ok\n")
         except OSError as exc:
             return FilesystemCheck(ok=False, detail=f"{path}: {exc}")
     return FilesystemCheck(ok=True, detail="runtime paths writable")

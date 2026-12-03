@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Optional
 from unittest.mock import patch
 
-from omnius.preflight import CommandCheck, DiskSpaceCheck, FilesystemCheck, PreflightResult, RepoCheck, RepoStateCheck, run_preflight
+from omnius.preflight import CommandCheck, DiskSpaceCheck, FilesystemCheck, PreflightResult, RepoCheck, RepoStateCheck, _default_filesystem_check, run_preflight
 from omnius.runners import get_runner
 from omnius.runners.base import (
     DayPrepInvocation,
@@ -61,6 +61,44 @@ class UnhealthyExplodingRunner(UnhealthyRunner):
 
 
 class PreflightTests(unittest.TestCase):
+    def test_filesystem_probe_preserves_existing_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace_home = Path(tmp) / "workspace"
+            journal_dir = workspace_home / "journal" / "run"
+            paths = (journal_dir, workspace_home / "logs", workspace_home / "state")
+            for path in paths:
+                path.mkdir(parents=True)
+                (path / ".omnius-write-test").write_text("existing user data\n", encoding="utf-8")
+
+            result = _default_filesystem_check(workspace_home=workspace_home, journal_dir=journal_dir)
+
+            self.assertTrue(result.ok, result.detail)
+            for path in paths:
+                probe = path / ".omnius-write-test"
+                self.assertTrue(probe.exists())
+                self.assertEqual(probe.read_text(encoding="utf-8"), "existing user data\n")
+                self.assertEqual(list(path.iterdir()), [probe])
+
+    def test_filesystem_probe_preserves_symlinks_and_their_targets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace_home = Path(tmp) / "workspace"
+            journal_dir = workspace_home / "journal" / "run"
+            outside_file = Path(tmp) / "outside.txt"
+            outside_file.write_text("outside user data\n", encoding="utf-8")
+            paths = (journal_dir, workspace_home / "logs", workspace_home / "state")
+            for path in paths:
+                path.mkdir(parents=True)
+                (path / ".omnius-write-test").symlink_to(outside_file)
+
+            result = _default_filesystem_check(workspace_home=workspace_home, journal_dir=journal_dir)
+
+            self.assertTrue(result.ok, result.detail)
+            self.assertEqual(outside_file.read_text(encoding="utf-8"), "outside user data\n")
+            for path in paths:
+                probe = path / ".omnius-write-test"
+                self.assertTrue(probe.is_symlink())
+                self.assertEqual(list(path.iterdir()), [probe])
+
     def test_runners_return_safe_placeholder_data_with_fake_binaries(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
