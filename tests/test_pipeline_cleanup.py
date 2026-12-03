@@ -5,11 +5,21 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from omnius.cli import main
+from omnius.cli import _resolve_workspace_home, main
 from omnius.config import render_default_config
 
 
 class PipelineCleanupTests(unittest.TestCase):
+    def test_empty_workspace_override_uses_default_home(self) -> None:
+        with patch.dict(os.environ, {"OMNIUS_HOME": ""}):
+            self.assertEqual(_resolve_workspace_home(), Path.home() / ".omnius")
+
+    def test_relative_workspace_home_is_stable_when_worker_changes_directory(self) -> None:
+        with patch.dict(os.environ, {"OMNIUS_HOME": "relative-workspace"}):
+            home = _resolve_workspace_home()
+        self.assertEqual(home, Path.cwd() / "relative-workspace")
+        self.assertTrue(home.is_absolute())
+
     def test_runtime_lock_and_signal_handlers_are_released_on_all_exit_paths(self) -> None:
         for boundary, error in (("initialize_dispatch_log", OSError("disk full")),
                                 ("run_preflight", KeyboardInterrupt())):

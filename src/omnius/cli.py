@@ -609,9 +609,9 @@ def run_command(_args: argparse.Namespace) -> int:
 
 def _resolve_workspace_home() -> Path:
     raw_home = os.environ.get("OMNIUS_HOME")
-    if raw_home is None:
+    if not raw_home:
         return (Path.home() / ".omnius").expanduser()
-    return Path(raw_home).expanduser()
+    return Path(raw_home).expanduser().resolve()
 
 
 def status_command(args: argparse.Namespace) -> int:
