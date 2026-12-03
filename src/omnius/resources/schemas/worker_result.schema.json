@@ -1,47 +1,62 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
+  "additionalProperties": false,
   "required": [
-    "status"
+    "status",
+    "branch",
+    "pr_url",
+    "summary",
+    "artifact_path",
+    "files_changed",
+    "commands_run",
+    "tests_run",
+    "tests_skipped",
+    "notes",
+    "reason",
+    "error",
+    "usage"
   ],
   "properties": {
     "status": {
       "type": "string"
     },
     "branch": {
-      "type": "string"
+      "type": ["string", "null"]
     },
     "pr_url": {
-      "type": "string"
+      "type": ["string", "null"]
     },
     "summary": {
-      "type": "string"
+      "type": ["string", "null"]
     },
     "artifact_path": {
-      "type": "string"
+      "type": ["string", "null"]
     },
     "files_changed": {
-      "type": "array",
+      "type": ["array", "null"],
       "items": {
         "type": "string"
       }
     },
     "commands_run": {
-      "type": "array",
+      "type": ["array", "null"],
       "items": {
         "type": "string"
       }
     },
     "tests_run": {
-      "type": "array",
+      "type": ["array", "null"],
       "items": {
         "type": "string"
       }
     },
     "tests_skipped": {
-      "type": "array",
+      "type": ["array", "null"],
       "items": {
         "type": "object",
+        "additionalProperties": false,
+        "required": ["command", "reason"],
         "properties": {
           "command": {
             "type": "string"
@@ -53,37 +68,47 @@
       }
     },
     "notes": {
-      "type": "string"
+      "type": ["string", "null"]
     },
     "reason": {
-      "type": "string"
+      "type": ["string", "null"]
     },
     "error": {
-      "type": "string"
+      "type": ["string", "null"]
     },
     "usage": {
-      "type": "object",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": [
+        "cost_usd",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_create_tokens",
+        "turns",
+        "model"
+      ],
       "properties": {
         "cost_usd": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "input_tokens": {
-          "type": "integer"
+          "type": ["integer", "null"]
         },
         "output_tokens": {
-          "type": "integer"
+          "type": ["integer", "null"]
         },
         "cache_read_tokens": {
-          "type": "integer"
+          "type": ["integer", "null"]
         },
         "cache_create_tokens": {
-          "type": "integer"
+          "type": ["integer", "null"]
         },
         "turns": {
-          "type": "integer"
+          "type": ["integer", "null"]
         },
         "model": {
-          "type": "string"
+          "type": ["string", "null"]
         }
       }
     }

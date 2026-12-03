@@ -28,6 +28,33 @@ class RunnerCommandTests(unittest.TestCase):
         self.assertIn("status", schema["required"])
         self.assertIn('"status"', schema_text)
 
+    def test_worker_result_schema_satisfies_strict_provider_contract(self) -> None:
+        # Codex forwards this schema unchanged with strict=true to the Responses API.
+        def check_object_contract(schema: dict[str, object], path: str) -> None:
+            if "properties" in schema:
+                with self.subTest(path=path, constraint="closed object"):
+                    self.assertIs(schema.get("additionalProperties"), False)
+                with self.subTest(path=path, constraint="required fields"):
+                    self.assertEqual(set(schema.get("required", [])), set(schema["properties"]))
+                for name, child in schema["properties"].items():
+                    check_object_contract(child, f"{path}.{name}")
+            if "items" in schema:
+                check_object_contract(schema["items"], f"{path}[]")
+
+        check_object_contract(load_worker_result_schema(), "worker_result")
+
+    def test_worker_result_schema_allows_unavailable_optional_values(self) -> None:
+        properties = load_worker_result_schema()["properties"]
+        for name in (
+            "branch", "pr_url", "summary", "artifact_path", "files_changed", "commands_run",
+            "tests_run", "tests_skipped", "notes", "reason", "error", "usage",
+        ):
+            with self.subTest(field=name):
+                self.assertIn("null", properties[name]["type"])
+        for name, field in properties["usage"]["properties"].items():
+            with self.subTest(field=f"usage.{name}"):
+                self.assertIn("null", field["type"])
+
     def test_worker_request_and_result_are_normalized_dataclasses(self) -> None:
         request = WorkerRequest(
             task_id="O00001",
