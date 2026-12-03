@@ -17,6 +17,22 @@ from omnius.tasks import LocalTaskEntry, RecurringTaskEntry
 
 
 class PlannerTests(unittest.TestCase):
+    def test_manifest_rejects_unsafe_or_inconsistent_task_paths_and_budgets(self) -> None:
+        task = {
+            "id": "O00001", "title": "Example", "type": "implementation", "repo_slug": "repo",
+            "source_ref": "tasks/O00001_example.md", "filename": "O00001_example.md",
+            "max_time_minutes": 10, "complexity": "small",
+        }
+        for patch in ({"id": "../escape"}, {"id": ""}, {"filename": "../escape.md"},
+                      {"filename": "O00002_other.md"}, {"source_ref": "tasks/O00002_other.md"},
+                      {"source_ref": "tasks/completed/O00001_example.md"},
+                      {"max_time_minutes": 0}, {"max_time_minutes": -1}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                validate_manifest({
+                    "run_date": "2026-05-05", "journal_dir": "/tmp/journal", "summary": "one task",
+                    "tasks": [{**task, **patch}], "skipped": [], "notes": "",
+                })
+
     def test_packaged_planner_resources_use_importlib_resources(self) -> None:
         with patch("importlib.resources.files", wraps=importlib.resources.files) as mock_files:
             load_planner_prompt_template()

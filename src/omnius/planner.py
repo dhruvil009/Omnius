@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import importlib.resources as resources
 import json
 from pathlib import Path, PurePosixPath
+import re
 
 from omnius.config import SUPPORTED_RUNNERS
 from omnius.tasks import SUPPORTED_TASK_TYPES, LocalTaskEntry, RecurringTaskEntry
@@ -230,6 +231,8 @@ def _validate_task_ids_are_unique(raw_tasks: object) -> None:
         task_id = raw_task.get("id")
         if not isinstance(task_id, str):
             continue
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", task_id) is None:
+            raise ValueError(f"Manifest field tasks[{index}].id must be a safe task identifier")
         if task_id in seen:
             raise ValueError(f"Duplicate manifest task id: {task_id} at tasks[{index}]")
         seen.add(task_id)
@@ -247,6 +250,14 @@ def _validate_task_source_refs(raw_tasks: object) -> None:
         path = PurePosixPath(source_ref)
         if path.is_absolute() or ".." in path.parts or len(path.parts) < 2 or path.parts[0] != "tasks":
             raise ValueError(f"Manifest field tasks[{index}].source_ref must stay under tasks/")
+        filename = raw_task["filename"]
+        task_id = raw_task["id"]
+        if PurePosixPath(filename).name != filename or path.name != filename:
+            raise ValueError(f"Manifest field tasks[{index}].filename must match source_ref's filename")
+        if task_id.startswith(("O", "R")):
+            directory = PurePosixPath("tasks/recurring" if task_id.startswith("R") else "tasks")
+            if path.parent != directory or not filename.startswith(task_id) or not filename.endswith(".md"):
+                raise ValueError(f"Manifest field tasks[{index}].source_ref must match its task id and queue")
 
 
 def _validate_task_repo_slugs(raw_tasks: object, *, allowed_repo_slugs: set[str]) -> None:

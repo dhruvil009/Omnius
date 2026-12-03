@@ -87,7 +87,8 @@
             "type": "string"
           },
           "max_time_minutes": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1
           },
           "priority": {
             "type": "integer",
