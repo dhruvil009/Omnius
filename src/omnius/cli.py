@@ -399,6 +399,7 @@ def run_command(_args: argparse.Namespace) -> int:
             runner_name=runner.name,
         )
     except PipelineAlreadyRunning as exc:
+        journal_dir.rmdir()
         print(str(exc), file=sys.stderr)
         return 1
 
@@ -923,11 +924,13 @@ def _allocate_journal_dir(journal_root: Path, run_started_at: datetime) -> Path:
     base_name = run_started_at.strftime("%H%M%S")
     candidate = date_dir / base_name
     suffix = 1
-    while candidate.exists():
-        candidate = date_dir / f"{base_name}-{suffix:02d}"
-        suffix += 1
-    candidate.mkdir(parents=True, exist_ok=False)
-    return candidate
+    while True:
+        try:
+            candidate.mkdir(parents=True, exist_ok=False)
+            return candidate
+        except FileExistsError:
+            candidate = date_dir / f"{base_name}-{suffix:02d}"
+            suffix += 1
 
 
 def _capability_policy(config: object) -> dict[str, str]:
