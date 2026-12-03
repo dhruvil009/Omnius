@@ -120,6 +120,7 @@ class CodexRunner(RunnerAdapter):
             "--ask-for-approval",
             "never",
             "exec",
+            "--skip-git-repo-check",
             "--sandbox",
             "read-only",
             prompt,
