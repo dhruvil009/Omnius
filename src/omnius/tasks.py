@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 import fcntl
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import signal
 import tempfile
@@ -123,6 +123,19 @@ def _task_path(home: Path, filename: str, *, subdirectory: str | None = None) ->
 def load_local_task_entries(home: Path) -> list[LocalTaskEntry]:
     with _task_store_guard(home):
         return _load_local_task_entries(home)
+
+
+def read_task_source(home: Path, source_ref: str) -> str:
+    reference = PurePosixPath(source_ref)
+    if reference.is_absolute() or ".." in reference.parts or len(reference.parts) < 2 or reference.parts[0] != "tasks":
+        raise ValueError(f"Task source must stay within its task directory: {source_ref}")
+    subdirectory = "/".join(reference.parts[1:-1]) or None
+    with _task_store_guard(home):
+        path = _task_path(home, reference.name, subdirectory=subdirectory)
+        # Refuse a final-component symlink even if it appeared after validation.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, encoding="utf-8") as handle:
+            return handle.read()
 
 
 def _load_local_task_entries(home: Path) -> list[LocalTaskEntry]:

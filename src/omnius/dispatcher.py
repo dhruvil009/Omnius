@@ -18,7 +18,7 @@ from omnius.processes import ProcessGroupCleanupError, terminate_process_group
 from omnius.recurring import record_recurring_task_result
 from omnius.runners import get_runner
 from omnius.runners.base import RunnerAdapter, UsageStats, WorkerRequest, parse_usage_stats
-from omnius.tasks import archive_local_task_success, move_local_task_to_pending_approval
+from omnius.tasks import archive_local_task_success, move_local_task_to_pending_approval, read_task_source
 
 
 _WORKER_PROMPT_TEMPLATES = {
@@ -238,12 +238,13 @@ def _dispatch_one_task(
     stderr_path = journal_dir / f"{task.task_id}_stderr.log"
     task_state: dict[str, object] = {}
     worker_cleanup_failed = False
+    worktree_preparation_started = False
 
     try:
+        task_body = read_task_source(workspace_home, task.source_ref)
+        worktree_preparation_started = True
         _prepare_worktree(repo_path=repo_path, base_branch=repo.branch, branch=branch, worktree_path=worktree_path, deadline=deadline)
         initial_commit = _git_rev_parse(worktree_path=worktree_path, ref="HEAD", deadline=deadline)
-        task_source_path = workspace_home / task.source_ref
-        task_body = task_source_path.read_text(encoding="utf-8")
         remaining_minutes = (deadline - time.monotonic()) / 60
         if remaining_minutes <= 0:
             raise _WorkerTimeout
@@ -316,7 +317,7 @@ def _dispatch_one_task(
         }
         ended_at_wall_clock = _now_iso()
     finally:
-        if not worker_cleanup_failed:
+        if worktree_preparation_started and not worker_cleanup_failed:
             try:
                 _cleanup_worktree(repo_path=repo_path, worktree_path=worktree_path)
             except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
