@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import stat
 import subprocess
@@ -10,6 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from omnius.install import _detect_timezone
+from omnius.config import render_default_config
+from omnius.scheduler import build_omnius_run_command, render_cron_block
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,6 +71,65 @@ class InstallCommandTests(unittest.TestCase):
             capture_output=True,
             env=env,
         )
+
+    def test_lifecycle_recovers_from_nonobject_or_nonutf8_install_state(self) -> None:
+        for command in ("doctor", "uninstall"):
+            for state_bytes in (b"[]", b"null", b"42", b'"invalid"', b"\xff"):
+                with self.subTest(command=command, state_bytes=state_bytes):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        root = Path(tmp)
+                        home = root / ".omnius"
+                        state_path = home / "state" / "install_state.json"
+                        state_path.parent.mkdir(parents=True)
+                        state_path.write_bytes(state_bytes)
+                        fake_bin = root / "bin"
+                        fake_bin.mkdir()
+                        self._write_executable(fake_bin / "crontab", "#!/bin/sh\nexit 0\n")
+
+                        result = self.run_cli(
+                            command, "--backend", "cron",
+                            env_overrides={"HOME": str(root), "OMNIUS_HOME": str(home), "PATH": str(fake_bin)},
+                        )
+
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertNotIn("Traceback", result.stderr)
+                        if command == "doctor":
+                            self.assertIn("installed: no", result.stdout)
+                            self.assertEqual(state_path.read_bytes(), state_bytes)
+                        else:
+                            self.assertFalse(state_path.exists())
+
+    def test_doctor_rebuilds_malformed_cached_commands_and_preserves_the_backend(self) -> None:
+        for command in (42, [42], "python3 -m omnius run"):
+            with self.subTest(command=command):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    home = root / ".omnius"
+                    (home / "state").mkdir(parents=True)
+                    fake_bin = root / "bin"
+                    fake_bin.mkdir()
+                    (home / "omnius.toml").write_text(render_default_config(
+                        timezone="UTC", runner_default="codex", repo_slug="example",
+                        repo_path=str(root / "repo"), repo_branch="main",
+                    ))
+                    (home / "state" / "install_state.json").write_text(json.dumps({
+                        "backend": "cron", "command": command, "environment": {"PATH": str(fake_bin)},
+                    }))
+                    cron_state = root / "crontab.txt"
+                    cron_state.write_text(render_cron_block(
+                        "0 21 * * 0-4", build_omnius_run_command(),
+                        workspace_home=home, timezone="UTC", path_env=str(fake_bin),
+                    ))
+                    self._write_executable(fake_bin / "crontab", '#!/bin/sh\n/bin/cat "$OMNIUS_TEST_CRONTAB_FILE"\n')
+
+                    result = self.run_cli("doctor", env_overrides={
+                        "HOME": str(root), "OMNIUS_HOME": str(home), "PATH": str(fake_bin),
+                        "OMNIUS_TEST_CRONTAB_FILE": str(cron_state),
+                    })
+
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("backend: cron", result.stdout)
+                    self.assertIn("matches_config: yes", result.stdout)
 
     def test_install_creates_default_config_when_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -409,6 +409,12 @@ def _write_install_state(
 
 def _read_install_state(path: Path) -> dict[str, object]:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
         return {}
+    if not isinstance(payload, dict):
+        return {}
+    command = payload.get("command")
+    if not isinstance(command, list) or not all(isinstance(part, str) for part in command):
+        payload.pop("command", None)
+    return payload
