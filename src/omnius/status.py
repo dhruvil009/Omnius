@@ -223,6 +223,8 @@ def _render_task_rows(dispatch_log: dict[str, object]) -> list[dict[str, object]
             "error",
             "pr_url",
             "artifact_path",
+            "worktree_path",
+            "cleanup_error",
             "files_changed",
             "commands_run",
             "tests_run",
@@ -241,7 +243,7 @@ def _render_task_rows(dispatch_log: dict[str, object]) -> list[dict[str, object]
 
 
 def _collect_attention(task_rows: list[dict[str, object]]) -> list[dict[str, object]]:
-    return [row for row in task_rows if row.get("status") in _ATTENTION_STATUSES]
+    return [row for row in task_rows if row.get("status") in _ATTENTION_STATUSES or row.get("cleanup_error")]
 
 
 def _collect_skipped(
@@ -283,7 +285,7 @@ def _render_attention_lines(attention: list[object]) -> list[str]:
     for row in attention:
         if not isinstance(row, dict):
             continue
-        detail = row.get("summary") or row.get("notes") or row.get("reason") or row.get("error") or ""
+        detail = row.get("cleanup_error") or row.get("reason") or row.get("error") or row.get("notes") or row.get("summary") or ""
         suffix = f": {detail}" if detail else ""
         status_label = str(row.get("status", "<unknown>"))
         agent = row.get("agent")

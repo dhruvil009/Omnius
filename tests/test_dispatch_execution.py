@@ -11,8 +11,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from omnius.config import CapabilityConfig, GlobalConfig, OmniusConfig, RepoConfig, RunnerSelection
-from omnius.dispatcher import DispatchTask, _render_worker_prompt, _run_worker_process, dispatch_manifest, initialize_dispatch_log
+from omnius.dispatcher import DispatchTask, _prepare_worktree, _render_worker_prompt, _run_worker_process, dispatch_manifest, initialize_dispatch_log
 from omnius.runners.base import DayPrepInvocation, PlannerInvocation, RunnerAdapter, RunnerCapability, RunnerHealth, WorkerRequest
+from omnius.status import build_status_payload
 
 
 class FakeRunner(RunnerAdapter):
@@ -43,6 +44,34 @@ class FakeRunner(RunnerAdapter):
 
 
 class DispatchExecutionTests(unittest.TestCase):
+    def test_partial_worker_changes_survive_cleanup_and_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = self._create_repo_with_origin(root)
+            home = self._create_workspace_home(root)
+            self._write_local_task(home)
+            journal = home / "journal" / "2026-05-05" / "2100"
+            journal.mkdir(parents=True)
+            log = journal / "dispatch_log.json"
+            initialize_dispatch_log(log, pipeline_id="test", runner_name="fake", repo_slug="example", branch="main")
+            script = self._write_worker_script(root / "partial.sh", (
+                "printf 'unfinished work' > unfinished.txt\n"
+                "printf '%s\\n' '{\"status\":\"PARTIAL\",\"notes\":\"Needs review\"}'\n"
+            ))
+            result = dispatch_manifest(
+                manifest=self._manifest(tasks=[self._local_manifest_task()]), runner=FakeRunner(script),
+                config=self._config(repo), workspace_home=home, journal_dir=journal, dispatch_log_path=log,
+            )
+            worktree = repo / ".omnius" / "worktrees" / "2026-05-05" / "O00001"
+            self.assertTrue((worktree / "unfinished.txt").exists(), "cleanup discarded unfinished work")
+            self.assertEqual(result["tasks"]["O00001"]["worktree_path"], str(worktree))
+            attention = build_status_payload(journal)["attention"]
+            self.assertEqual(attention[0]["worktree_path"], str(worktree))
+            self.assertIn("retained", attention[0]["cleanup_error"])
+            with self.assertRaises(subprocess.CalledProcessError):
+                _prepare_worktree(repo_path=repo, base_branch="main", branch="omnius/2026-05-05/O00001", worktree_path=worktree)
+            self.assertEqual((worktree / "unfinished.txt").read_text(), "unfinished work")
+
     def test_worker_process_is_reaped_on_interruption_or_observer_failure(self) -> None:
         for failure in ("observer", "wait"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:

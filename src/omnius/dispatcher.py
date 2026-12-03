@@ -233,6 +233,7 @@ def _dispatch_one_task(
     prompt_path = journal_dir / f"{task.task_id}_prompt.md"
     stdout_path = journal_dir / f"{task.task_id}_stdout.json"
     stderr_path = journal_dir / f"{task.task_id}_stderr.log"
+    task_state: dict[str, object] = {}
 
     try:
         _prepare_worktree(repo_path=repo_path, base_branch=repo.branch, branch=branch, worktree_path=worktree_path)
@@ -299,7 +300,11 @@ def _dispatch_one_task(
         }
         ended_at_wall_clock = _now_iso()
     finally:
-        _cleanup_worktree(repo_path=repo_path, worktree_path=worktree_path)
+        try:
+            _cleanup_worktree(repo_path=repo_path, worktree_path=worktree_path)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            task_state["worktree_path"] = str(worktree_path)
+            task_state["cleanup_error"] = f"Worktree retained for review at {worktree_path}: {exc}"
 
     duration_seconds = time.monotonic() - started_at
     task_state["agent"] = agent
@@ -427,25 +432,25 @@ def _prepare_worktree(*, repo_path: Path, base_branch: str, branch: str, worktre
 
 def _remove_existing_worktree(*, repo_path: Path, worktree_path: Path) -> None:
     listed = subprocess.run(
-        ["git", "-C", str(repo_path), "worktree", "list", "--porcelain"],
+        ["git", "-C", str(repo_path), "worktree", "list", "--porcelain", "-z"],
         capture_output=True,
         text=True,
         check=True,
     )
-    worktree_line = f"worktree {worktree_path}"
-    if worktree_line in listed.stdout.splitlines():
+    registered = any(
+        field.startswith("worktree ") and Path(field.removeprefix("worktree ")).resolve() == worktree_path.resolve()
+        for field in listed.stdout.split("\0")
+    )
+    if registered:
         subprocess.run(
-            ["git", "-C", str(repo_path), "worktree", "remove", "--force", str(worktree_path)],
+            ["git", "-C", str(repo_path), "worktree", "remove", str(worktree_path)],
             check=True,
             capture_output=True,
             text=True,
         )
     if worktree_path.exists():
-        for child in sorted(worktree_path.rglob("*"), reverse=True):
-            if child.is_file() or child.is_symlink():
-                child.unlink()
-            elif child.is_dir():
-                child.rmdir()
+        # An unregistered directory may contain work from an interrupted setup.
+        # Only remove it when empty; never recursively discard its contents.
         worktree_path.rmdir()
 
 
@@ -453,7 +458,7 @@ def _cleanup_worktree(*, repo_path: Path, worktree_path: Path) -> None:
     if not worktree_path.exists():
         return
     subprocess.run(
-        ["git", "-C", str(repo_path), "worktree", "remove", "--force", str(worktree_path)],
+        ["git", "-C", str(repo_path), "worktree", "remove", str(worktree_path)],
         check=True,
         capture_output=True,
         text=True,
