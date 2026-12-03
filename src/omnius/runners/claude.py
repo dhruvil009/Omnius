@@ -12,8 +12,10 @@ from omnius.runners.base import (
     WorkerRequest,
     load_worker_result_schema_text,
     normalize_runner_text_output,
+    parse_usage_stats,
     probe_runner_version,
     run_runner_text_command,
+    usage_stats_to_dict,
 )
 
 
@@ -120,6 +122,43 @@ class ClaudeRunner(RunnerAdapter):
             "json",
             prompt,
         ]
+
+    def normalize_worker_output(self, output: str) -> object:
+        payload = super().normalize_worker_output(output)
+        if not isinstance(payload, dict) or payload.get("type") != "result":
+            return payload
+
+        usage = payload.get("usage")
+        if usage is None:
+            usage = {}
+        if not isinstance(usage, dict):
+            raise ValueError("Claude usage must be a JSON object")
+        model_usage = payload.get("modelUsage")
+        model = next(iter(model_usage)) if isinstance(model_usage, dict) and len(model_usage) == 1 else None
+        normalized_usage = usage_stats_to_dict(parse_usage_stats({
+            "cost_usd": payload.get("total_cost_usd"),
+            "turns": payload.get("num_turns"),
+            "input_tokens": usage.get("input_tokens"),
+            "output_tokens": usage.get("output_tokens"),
+            "cache_read_tokens": usage.get("cache_read_input_tokens"),
+            "cache_create_tokens": usage.get("cache_creation_input_tokens"),
+            "model": model,
+        }))
+        if payload.get("subtype") != "success" or payload.get("is_error") is not False:
+            errors = payload.get("errors")
+            detail = "; ".join(error for error in errors if isinstance(error, str)) if isinstance(errors, list) else ""
+            if not detail and isinstance(payload.get("result"), str):
+                detail = payload["result"]
+            error = f"Claude worker failed ({payload.get('subtype', 'unknown')})"
+            result = {"status": "FAILURE", "error": f"{error}: {detail}" if detail else error}
+        else:
+            structured_output = payload.get("structured_output")
+            if not isinstance(structured_output, dict):
+                raise ValueError("Claude result missing structured_output object")
+            result = dict(structured_output)
+        if normalized_usage is not None:
+            result["usage"] = normalized_usage
+        return result
 
     def _executable(self) -> str:
         return os.environ.get("OMNIUS_CLAUDE_BIN", "claude")

@@ -119,6 +119,10 @@ class RunnerAdapter(ABC):
     def build_worker_command(self, request: WorkerRequest) -> list[str]:
         raise NotImplementedError
 
+    def normalize_worker_output(self, output: str) -> object:
+        """Decode a worker response into the provider-independent result payload."""
+        return json.loads(output)
+
     @abstractmethod
     def invoke_dayprep(self, *, task_id: str, prompt: str) -> DayPrepInvocation:
         raise NotImplementedError

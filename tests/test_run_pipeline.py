@@ -211,6 +211,14 @@ class RunPipelineTests(unittest.TestCase):
 
             self.assertEqual(manifest["tasks"][0]["agent"], "claude")
             self.assertEqual(dispatch_log["tasks"]["O00001"]["agent"], "claude")
+            self.assertEqual(dispatch_log["tasks"]["O00001"]["cost_usd"], 0.18)
+            self.assertEqual(dispatch_log["tasks"]["O00001"]["turns"], 2)
+            self.assertEqual(dispatch_log["tasks"]["O00001"]["model"], "claude-sonnet-4-6")
+            self.assertEqual(
+                dispatch_log["tasks"]["O00001"]["tokens"],
+                {"input": 120, "output": 35, "cache_read": 400, "cache_create": 50},
+            )
+            self.assertEqual(dispatch_log["pipeline"]["total_cost_usd"], 0.18)
             self.assertEqual(status_payload["tasks"][0]["agent"], "claude")
             self.assertEqual(runner_log.read_text(encoding="utf-8").strip(), "claude")
 
@@ -950,12 +958,46 @@ class RunPipelineTests(unittest.TestCase):
                     exit 0
                 fi
                 if [ "${OMNIUS_FAKE_RUNNER_LOG:-}" != "" ]; then
-                    printf 'claude\n' >> "$OMNIUS_FAKE_RUNNER_LOG"
+                    printf 'claude\\n' >> "$OMNIUS_FAKE_RUNNER_LOG"
                 fi
-                printf '%s\n' "artifact for ${OMNIUS_TASK_ID:-unknown}" > omnius_artifact.txt
+                printf '%s\\n' "artifact for ${OMNIUS_TASK_ID:-unknown}" > omnius_artifact.txt
                 git add omnius_artifact.txt
                 git commit -m "omnius artifact ${OMNIUS_TASK_ID:-unknown}" >/dev/null
-                printf '{"status":"SUCCESS","branch":"%s","summary":"done"}\n' "$OMNIUS_BRANCH"
+                cat <<EOF
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": false,
+                    "duration_ms": 10,
+                    "duration_api_ms": 5,
+                    "num_turns": 2,
+                    "result": "",
+                    "stop_reason": "end_turn",
+                    "session_id": "session-fixture",
+                    "uuid": "result-fixture",
+                    "total_cost_usd": 0.18,
+                    "usage": {
+                        "input_tokens": 120,
+                        "output_tokens": 35,
+                        "cache_read_input_tokens": 400,
+                        "cache_creation_input_tokens": 50,
+                        "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0},
+                        "service_tier": "standard"
+                    },
+                    "modelUsage": {"claude-sonnet-4-6": {
+                        "inputTokens": 120,
+                        "outputTokens": 35,
+                        "cacheReadInputTokens": 400,
+                        "cacheCreationInputTokens": 50,
+                        "webSearchRequests": 0,
+                        "costUSD": 0.18,
+                        "contextWindow": 200000,
+                        "maxOutputTokens": 64000
+                    }},
+                    "permission_denials": [],
+                    "structured_output": {"status": "SUCCESS", "branch": "$OMNIUS_BRANCH", "summary": "done"}
+                }
+                EOF
                 """
             ),
         )

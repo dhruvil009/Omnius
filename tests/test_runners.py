@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -219,6 +220,108 @@ class RunnerCommandTests(unittest.TestCase):
         output = '{"plan_text":"Final plan"}\n{"event":"done"}\n'
 
         self.assertEqual(normalize_runner_text_output(output, preferred_keys=("plan_text",)), "Final plan")
+
+    def test_claude_worker_rejects_error_envelopes_and_retains_usage(self) -> None:
+        for subtype, is_error in (("success", True), ("error_max_turns", False)):
+            with self.subTest(subtype=subtype, is_error=is_error):
+                envelope = self._claude_result()
+                envelope.update(subtype=subtype, is_error=is_error, errors=["Turn limit reached"])
+
+                result = ClaudeRunner().normalize_worker_output(json.dumps(envelope))
+
+                self.assertEqual(result["status"], "FAILURE")
+                self.assertIn("Turn limit reached", result["error"])
+                self.assertEqual(result["usage"]["cost_usd"], 0.18)
+                self.assertEqual(result["usage"]["input_tokens"], 120)
+
+    def test_claude_worker_error_without_structured_output_preserves_diagnostic_and_cost(self) -> None:
+        envelope = self._claude_result()
+        del envelope["structured_output"]
+        envelope.update(subtype="error_during_execution", is_error=True, result="Authentication failed")
+
+        result = ClaudeRunner().normalize_worker_output(json.dumps(envelope))
+
+        self.assertEqual(result["status"], "FAILURE")
+        self.assertIn("Authentication failed", result["error"])
+        self.assertEqual(result["usage"]["cost_usd"], 0.18)
+
+    def test_claude_worker_requires_structured_output_object(self) -> None:
+        for structured_output in (None, [], "{\"status\":\"SUCCESS\"}"):
+            with self.subTest(structured_output=structured_output):
+                envelope = self._claude_result()
+                envelope["structured_output"] = structured_output
+                with self.assertRaisesRegex(ValueError, "structured_output"):
+                    ClaudeRunner().normalize_worker_output(json.dumps(envelope))
+
+    def test_claude_worker_preserves_report_and_prefers_provider_usage(self) -> None:
+        envelope = self._claude_result()
+        envelope["structured_output"]["usage"] = {"cost_usd": 999, "model": "invented"}
+
+        result = ClaudeRunner().normalize_worker_output(json.dumps(envelope))
+
+        self.assertEqual(result["summary"], "done")
+        self.assertEqual(result["files_changed"], ["app.py"])
+        self.assertEqual(result["tests_skipped"], [{"command": "integration", "reason": "offline"}])
+        self.assertEqual(result["usage"], {
+            "cost_usd": 0.18,
+            "turns": 2,
+            "input_tokens": 120,
+            "output_tokens": 35,
+            "cache_read_tokens": 400,
+            "cache_create_tokens": 50,
+            "model": "claude-sonnet-4-6",
+        })
+
+    def test_claude_worker_does_not_attribute_multiple_models_to_one_model(self) -> None:
+        envelope = self._claude_result()
+        envelope["modelUsage"]["claude-haiku-4-5"] = {}
+
+        result = ClaudeRunner().normalize_worker_output(json.dumps(envelope))
+
+        self.assertNotIn("model", result["usage"])
+        self.assertEqual(result["usage"]["cost_usd"], 0.18)
+
+    def _claude_result(self) -> dict[str, object]:
+        # CLI result envelope: https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
+        return {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "duration_ms": 10,
+            "duration_api_ms": 5,
+            "num_turns": 2,
+            "result": "",
+            "stop_reason": "end_turn",
+            "session_id": "session-fixture",
+            "uuid": "result-fixture",
+            "total_cost_usd": 0.18,
+            "usage": {
+                "input_tokens": 120,
+                "output_tokens": 35,
+                "cache_read_input_tokens": 400,
+                "cache_creation_input_tokens": 50,
+                "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0},
+                "service_tier": "standard",
+            },
+            "modelUsage": {"claude-sonnet-4-6": {
+                "inputTokens": 120,
+                "outputTokens": 35,
+                "cacheReadInputTokens": 400,
+                "cacheCreationInputTokens": 50,
+                "webSearchRequests": 0,
+                "costUSD": 0.18,
+                "contextWindow": 200000,
+                "maxOutputTokens": 64000,
+            }},
+            "permission_denials": [],
+            "structured_output": {
+                "status": "SUCCESS",
+                "branch": "omnius/2026-05-05/O00001",
+                "summary": "done",
+                "files_changed": ["app.py"],
+                "tests_skipped": [{"command": "integration", "reason": "offline"}],
+            },
+        }
 
     def _write_fake_runner(self, directory: Path, name: str, *, version: str, output: str) -> Path:
         path = directory / name

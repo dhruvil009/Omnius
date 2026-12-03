@@ -267,6 +267,7 @@ def _dispatch_one_task(
             task=task,
             stdout_path=stdout_path,
             branch=branch,
+            runner=runner,
         )
         task_state = _verify_completion_artifact(
             task=task,
@@ -569,18 +570,20 @@ def _terminate_process_group(process: subprocess.Popen[str]) -> None:
         return
 
 
-def _classify_worker_result(*, task: DispatchTask, stdout_path: Path, branch: str) -> dict[str, object]:
+def _classify_worker_result(
+    *, task: DispatchTask, stdout_path: Path, branch: str, runner: RunnerAdapter
+) -> dict[str, object]:
     stdout_text = stdout_path.read_text(encoding="utf-8").strip()
     try:
-        payload = json.loads(stdout_text)
-    except json.JSONDecodeError:
+        payload = runner.normalize_worker_output(stdout_text)
+    except ValueError as exc:
         return {
             "id": task.task_id,
             "title": task.title,
             "repo_slug": task.repo_slug,
             "status": "CRASH",
             "branch": branch,
-            "error": "Malformed worker JSON output",
+            "error": "Malformed worker JSON output" if isinstance(exc, json.JSONDecodeError) else str(exc),
         }
     if not isinstance(payload, dict):
         return {
