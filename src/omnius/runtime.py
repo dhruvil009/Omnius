@@ -47,6 +47,8 @@ class PipelineLock:
                 return
             if payload.get("pipeline_id") != self.pipeline_id or payload.get("pid") != os.getpid():
                 return
+            if _payload_worker_is_alive(payload, pid_is_alive):
+                return
             self.path.unlink(missing_ok=True)
 
 
@@ -119,7 +121,7 @@ def recover_pipeline_lock(
         payload = read_pipeline_pid(state_dir)
         if payload is None:
             return RuntimeRecoveryResult(status="no_lock", payload=None, removed_lock=False)
-        if _payload_pid_is_alive(payload, checker):
+        if _payload_has_live_processes(payload, checker):
             return RuntimeRecoveryResult(status="running", payload=payload, removed_lock=False)
         _pipeline_pid_path(state_dir).unlink(missing_ok=True)
         return RuntimeRecoveryResult(status="stale_removed", payload=payload, removed_lock=True)
@@ -159,7 +161,7 @@ def _stop_pipeline_locked(
     if payload is None:
         return RuntimeStopResult(status="no_lock", payload=None, removed_lock=False, signaled=[])
 
-    running = _payload_pid_is_alive(payload, checker)
+    running = _payload_has_live_processes(payload, checker)
     if dry_run:
         return RuntimeStopResult(
             status="running" if running else "stale",
@@ -174,17 +176,19 @@ def _stop_pipeline_locked(
         return RuntimeStopResult(status="stale_removed", payload=payload, removed_lock=True, signaled=[])
 
     signaled: list[dict[str, object]] = []
-    worker_pgid = _coerce_pid(payload.get("active_worker_pgid"))
+    worker_pgid = _worker_process_group(payload)
     worker_pid = _coerce_pid(payload.get("active_worker_pid"))
     pipeline_pid = _coerce_pid(payload.get("pid"))
     if worker_pgid is not None:
         _safe_signal_group(kill_pgid=kill_pgid, pgid=worker_pgid, sig=signal.SIGTERM, signaled=signaled)
-    elif worker_pid is not None:
+    elif worker_pid is not None and checker(worker_pid):
         _safe_signal_pid(kill_pid=kill_pid, pid=worker_pid, sig=signal.SIGTERM, signaled=signaled, role="worker")
-    if pipeline_pid is not None:
+    if pipeline_pid is not None and checker(pipeline_pid):
         _safe_signal_pid(kill_pid=kill_pid, pid=pipeline_pid, sig=signal.SIGTERM, signaled=signaled, role="pipeline")
-    _pipeline_pid_path(state_dir).unlink(missing_ok=True)
-    return RuntimeStopResult(status="signaled", payload=payload, removed_lock=True, signaled=signaled)
+    removed_lock = not _payload_has_live_processes(payload, checker)
+    if removed_lock:
+        _pipeline_pid_path(state_dir).unlink(missing_ok=True)
+    return RuntimeStopResult(status="signaled", payload=payload, removed_lock=removed_lock, signaled=signaled)
 
 
 def pid_is_alive(pid: int) -> bool:
@@ -225,7 +229,7 @@ def _remove_stale_lock_if_present(*, path: Path, pid_checker: PidChecker) -> dic
     if not path.exists():
         return None
     payload = read_pipeline_pid(path.parent) or {}
-    if _payload_pid_is_alive(payload, pid_checker):
+    if _payload_has_live_processes(payload, pid_checker):
         raise PipelineAlreadyRunning(payload)
     path.unlink(missing_ok=True)
     return payload
@@ -236,6 +240,36 @@ def _payload_pid_is_alive(payload: dict[str, object], pid_checker: PidChecker) -
     if pid is None:
         return False
     return pid_checker(pid)
+
+
+def _payload_has_live_processes(payload: dict[str, object], pid_checker: PidChecker) -> bool:
+    return _payload_pid_is_alive(payload, pid_checker) or _payload_worker_is_alive(payload, pid_checker)
+
+
+def _payload_worker_is_alive(payload: dict[str, object], pid_checker: PidChecker) -> bool:
+    worker_pid = _coerce_pid(payload.get("active_worker_pid"))
+    if worker_pid is not None and pid_checker(worker_pid):
+        return True
+    worker_pgid = _worker_process_group(payload)
+    if worker_pgid is None:
+        return False
+    try:
+        os.killpg(worker_pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _worker_process_group(payload: dict[str, object]) -> int | None:
+    worker_pid = _coerce_pid(payload.get("active_worker_pid"))
+    worker_pgid = _coerce_pid(payload.get("active_worker_pgid"))
+    # Workers start new sessions, so their PID is also their process group ID.
+    # Ignore incomplete or inconsistent metadata and never target our own group.
+    if worker_pgid != worker_pid or worker_pgid == os.getpgrp():
+        return None
+    return worker_pgid
 
 
 def _coerce_pid(value: object) -> int | None:

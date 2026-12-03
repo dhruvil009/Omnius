@@ -1,11 +1,14 @@
-import json
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
+import json
 import os
+from pathlib import Path
+import select
 import signal
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from omnius.runtime import (
@@ -182,6 +185,7 @@ class RuntimeLockTests(unittest.TestCase):
             self.assertEqual(payload["active_worker_pid"], 4321)
             self.assertEqual(payload["active_worker_pgid"], 4321)
 
+            lock.update_worker(active_worker_pid=None, active_worker_pgid=None)
             lock.release()
 
             self.assertIsNone(read_pipeline_pid(state_dir))
@@ -249,7 +253,7 @@ class RuntimeLockTests(unittest.TestCase):
             self.assertEqual(signals, [])
             self.assertIsNotNone(read_pipeline_pid(state_dir))
 
-    def test_stop_pipeline_force_targets_worker_process_group_and_removes_lock(self) -> None:
+    def test_stop_pipeline_force_preserves_lock_while_processes_are_alive(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp) / "state"
             state_dir.mkdir()
@@ -278,9 +282,194 @@ class RuntimeLockTests(unittest.TestCase):
             )
 
             self.assertEqual(result.status, "signaled")
-            self.assertTrue(result.removed_lock)
+            self.assertFalse(result.removed_lock)
             self.assertEqual(worker_group_signals, [(5678, signal.SIGTERM)])
             self.assertEqual(pid_signals, [(1234, signal.SIGTERM)])
+            self.assertIsNotNone(read_pipeline_pid(state_dir))
+
+            with self.assertRaises(PipelineAlreadyRunning):
+                acquire_pipeline_lock(
+                    state_dir=state_dir,
+                    pipeline_id="overlap",
+                    journal_dir=Path(tmp) / "journal",
+                    runner_name="codex",
+                    pid_checker=lambda _pid: True,
+                )
+
+    def test_recover_preserves_lock_for_orphaned_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            payload = {"pid": 1234, "pipeline_id": "orphan", "active_worker_pid": 5678}
+            (state_dir / "pipeline.pid").write_text(json.dumps(payload), encoding="utf-8")
+
+            result = recover_pipeline_lock(state_dir=state_dir, pid_checker=lambda pid: pid == 5678)
+
+            self.assertEqual(result.status, "running")
+            self.assertFalse(result.removed_lock)
+            self.assertEqual(read_pipeline_pid(state_dir), payload)
+
+    def test_acquire_rejects_orphaned_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            payload = {"pid": 1234, "pipeline_id": "orphan", "active_worker_pid": 5678}
+            (state_dir / "pipeline.pid").write_text(json.dumps(payload), encoding="utf-8")
+
+            with self.assertRaises(PipelineAlreadyRunning):
+                acquire_pipeline_lock(
+                    state_dir=state_dir,
+                    pipeline_id="overlap",
+                    journal_dir=state_dir / "journal",
+                    runner_name="codex",
+                    pid_checker=lambda pid: pid == 5678,
+                )
+            self.assertEqual(read_pipeline_pid(state_dir), payload)
+
+    def test_recover_preserves_live_worker_group_after_leader_exits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            payload = {
+                "pid": 1234,
+                "pipeline_id": "orphan",
+                "active_worker_pid": 5678,
+                "active_worker_pgid": 5678,
+            }
+            (state_dir / "pipeline.pid").write_text(json.dumps(payload), encoding="utf-8")
+            with patch("omnius.runtime.os.killpg", return_value=None):
+                result = recover_pipeline_lock(state_dir=state_dir, pid_checker=lambda _pid: False)
+
+            self.assertEqual(result.status, "running")
+            self.assertFalse(result.removed_lock)
+            self.assertEqual(read_pipeline_pid(state_dir), payload)
+
+    def test_stop_signals_orphan_worker_and_retains_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            payload = {"pid": 1234, "pipeline_id": "orphan", "active_worker_pid": 5678}
+            (state_dir / "pipeline.pid").write_text(json.dumps(payload), encoding="utf-8")
+            signals: list[tuple[int, int]] = []
+
+            result = stop_pipeline(
+                state_dir=state_dir,
+                dry_run=False,
+                force=True,
+                pid_checker=lambda pid: pid == 5678,
+                kill_pid=lambda pid, sig: signals.append((pid, sig)),
+            )
+
+            self.assertEqual(result.status, "signaled")
+            self.assertFalse(result.removed_lock)
+            self.assertEqual(signals, [(5678, signal.SIGTERM)])
+            self.assertEqual(read_pipeline_pid(state_dir), payload)
+
+    def test_stop_removes_lock_after_signaled_processes_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            payload = {"pid": 1234, "pipeline_id": "running", "active_worker_pid": 5678}
+            (state_dir / "pipeline.pid").write_text(json.dumps(payload), encoding="utf-8")
+            live_pids = {1234, 5678}
+
+            result = stop_pipeline(
+                state_dir=state_dir,
+                dry_run=False,
+                force=True,
+                pid_checker=lambda pid: pid in live_pids,
+                kill_pid=lambda pid, _sig: live_pids.remove(pid),
+            )
+
+            self.assertEqual(result.status, "signaled")
+            self.assertTrue(result.removed_lock)
+            self.assertEqual(live_pids, set())
+            self.assertIsNone(read_pipeline_pid(state_dir))
+
+    def test_stop_does_not_signal_unrelated_or_own_process_group(self) -> None:
+        for worker_pid, worker_pgid in ((5678, 9876), (os.getpgrp(), os.getpgrp())):
+            with self.subTest(worker_pid=worker_pid, worker_pgid=worker_pgid):
+                with tempfile.TemporaryDirectory() as tmp:
+                    state_dir = Path(tmp)
+                    payload = {
+                        "pid": 1234,
+                        "pipeline_id": "running",
+                        "active_worker_pid": worker_pid,
+                        "active_worker_pgid": worker_pgid,
+                    }
+                    (state_dir / "pipeline.pid").write_text(json.dumps(payload), encoding="utf-8")
+                    group_signals: list[tuple[int, int]] = []
+                    stop_pipeline(
+                        state_dir=state_dir,
+                        dry_run=False,
+                        force=True,
+                        pid_checker=lambda _pid: True,
+                        kill_pid=lambda _pid, _sig: None,
+                        kill_pgid=lambda pid, sig: group_signals.append((pid, sig)),
+                    )
+                    self.assertEqual(group_signals, [])
+
+    def test_release_keeps_lock_for_live_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            lock = acquire_pipeline_lock(
+                state_dir=state_dir,
+                pipeline_id="running",
+                journal_dir=state_dir / "journal",
+                runner_name="codex",
+            )
+            lock.update_worker(active_worker_pid=5678, active_worker_pgid=None)
+
+            with patch("omnius.runtime.pid_is_alive", return_value=True):
+                lock.release()
+
+            self.assertIsNotNone(read_pipeline_pid(state_dir))
+            self.assertEqual(read_pipeline_pid(state_dir)["active_worker_pid"], 5678)
+            lock.update_worker(active_worker_pid=None, active_worker_pgid=None)
+            lock.release()
+            self.assertIsNone(read_pipeline_pid(state_dir))
+
+    def test_real_orphan_worker_blocks_recovery_and_restart_until_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            worker = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import signal, sys\n"
+                    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                    "print('ready', flush=True)\n"
+                    "sys.stdin.readline()\n",
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            try:
+                ready, _, _ = select.select([worker.stdout], [], [], 5)
+                self.assertTrue(ready, "Worker did not become ready")
+                self.assertEqual(worker.stdout.readline().strip(), "ready")
+                payload = {
+                    "pipeline_id": "orphan",
+                    "active_worker_pid": worker.pid,
+                    "active_worker_pgid": worker.pid,
+                }
+                (state_dir / "pipeline.pid").write_text(json.dumps(payload), encoding="utf-8")
+
+                self.assertFalse(recover_pipeline_lock(state_dir=state_dir).removed_lock)
+                stopped = stop_pipeline(state_dir=state_dir, dry_run=False, force=True)
+                self.assertEqual(stopped.status, "signaled")
+                self.assertFalse(stopped.removed_lock)
+                with self.assertRaises(PipelineAlreadyRunning):
+                    acquire_pipeline_lock(
+                        state_dir=state_dir,
+                        pipeline_id="overlap",
+                        journal_dir=state_dir / "journal",
+                        runner_name="codex",
+                    )
+                self.assertEqual(read_pipeline_pid(state_dir), payload)
+            finally:
+                worker.kill()
+                worker.communicate(timeout=5)
+
+            self.assertTrue(recover_pipeline_lock(state_dir=state_dir).removed_lock)
             self.assertIsNone(read_pipeline_pid(state_dir))
 
     def test_recover_pipeline_lock_removes_stale_lock(self) -> None:
