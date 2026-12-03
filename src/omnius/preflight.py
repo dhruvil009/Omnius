@@ -11,6 +11,9 @@ from typing import Optional
 from omnius.runners.base import RunnerAdapter
 
 
+_PROBE_TIMEOUT_SECONDS = 15.0
+
+
 @dataclass(frozen=True)
 class CommandCheck:
     name: str
@@ -71,9 +74,12 @@ def _run_command_check(name: str, argv: list[str]) -> CommandCheck:
             capture_output=True,
             text=True,
             check=False,
+            timeout=_PROBE_TIMEOUT_SECONDS,
         )
     except OSError as exc:
         return CommandCheck(name=name, ok=False, detail=str(exc))
+    except subprocess.TimeoutExpired:
+        return CommandCheck(name=name, ok=False, detail=f"{name} probe timed out after {_PROBE_TIMEOUT_SECONDS:g} seconds")
 
     detail = _completed_process_detail(completed)
     return CommandCheck(name=name, ok=completed.returncode == 0, detail=detail)
@@ -178,9 +184,17 @@ def _run_git(repo_path: Path, args: list[str]) -> subprocess.CompletedProcess[st
             capture_output=True,
             text=True,
             check=False,
+            timeout=_PROBE_TIMEOUT_SECONDS,
         )
     except OSError as exc:
         return subprocess.CompletedProcess(["git", *args], 1, stdout="", stderr=str(exc))
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            ["git", *args],
+            1,
+            stdout="",
+            stderr=f"git {' '.join(args)} timed out after {_PROBE_TIMEOUT_SECONDS:g} seconds",
+        )
 
 
 def run_preflight(

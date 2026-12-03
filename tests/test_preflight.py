@@ -1,3 +1,4 @@
+import os
 import subprocess
 import tempfile
 import unittest
@@ -61,6 +62,30 @@ class UnhealthyExplodingRunner(UnhealthyRunner):
 
 
 class PreflightTests(unittest.TestCase):
+    def test_run_preflight_bounds_tool_and_git_probes(self) -> None:
+        for tool, check_repo_state, abort_reason in (("gh", False, "gh"), ("git", True, "repo_state")):
+            with self.subTest(tool=tool):
+                with tempfile.TemporaryDirectory() as tmp:
+                    repo_path = Path(tmp)
+                    (repo_path / ".git").mkdir()
+                    stalled_probe = repo_path / tool
+                    stalled_probe.write_text("#!/bin/sh\nexec /bin/sleep 1\n", encoding="utf-8")
+                    stalled_probe.chmod(0o755)
+                    with patch.dict("os.environ", {"PATH": str(repo_path) + os.pathsep + os.environ.get("PATH", "")}):
+                        with patch("omnius.preflight._PROBE_TIMEOUT_SECONDS", 0.05, create=True):
+                            result = run_preflight(
+                                runner=HealthyRunner(),
+                                repo_path=repo_path,
+                                capability_policy={},
+                                check_github=tool == "gh",
+                                check_repo_state=check_repo_state,
+                                git_check=CommandCheck(name="git", ok=True, detail="2.45.0"),
+                            )
+
+                    self.assertFalse(result.ok)
+                    self.assertEqual(result.abort_reason, abort_reason)
+                    self.assertIn("timed out", result.payload[abort_reason]["detail"])
+
     def test_run_preflight_reports_disk_errors_without_losing_filesystem_diagnostics(self) -> None:
         for check_filesystem, abort_reason in ((False, "disk"), (True, "filesystem")):
             with self.subTest(check_filesystem=check_filesystem):
@@ -502,7 +527,7 @@ class PreflightTests(unittest.TestCase):
             def fake_which(name: str) -> Optional[str]:
                 return f"/usr/bin/{name}"
 
-            def fake_run(argv: list[str], capture_output: bool, text: bool, check: bool) -> subprocess.CompletedProcess:
+            def fake_run(argv: list[str], capture_output: bool, text: bool, check: bool, timeout: float) -> subprocess.CompletedProcess:
                 self.assertEqual(capture_output, True)
                 self.assertEqual(text, True)
                 self.assertEqual(check, False)
@@ -535,7 +560,7 @@ class PreflightTests(unittest.TestCase):
             def fake_which(name: str) -> Optional[str]:
                 return f"/usr/bin/{name}"
 
-            def fake_run(argv: list[str], capture_output: bool, text: bool, check: bool) -> subprocess.CompletedProcess:
+            def fake_run(argv: list[str], capture_output: bool, text: bool, check: bool, timeout: float) -> subprocess.CompletedProcess:
                 self.assertEqual(capture_output, True)
                 self.assertEqual(text, True)
                 self.assertEqual(check, False)
@@ -576,7 +601,7 @@ class PreflightTests(unittest.TestCase):
             def fake_which(name: str) -> Optional[str]:
                 return f"/usr/bin/{name}"
 
-            def fake_run(argv: list[str], capture_output: bool, text: bool, check: bool) -> subprocess.CompletedProcess:
+            def fake_run(argv: list[str], capture_output: bool, text: bool, check: bool, timeout: float) -> subprocess.CompletedProcess:
                 self.assertEqual(capture_output, True)
                 self.assertEqual(text, True)
                 self.assertEqual(check, False)
