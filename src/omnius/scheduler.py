@@ -318,11 +318,11 @@ def _read_crontab(*, env: dict[str, str] | None = None) -> str:
         check=False,
         capture_output=True,
         text=True,
-        env=env,
+        env={**(os.environ if env is None else env), "LC_ALL": "C"},
     )
     if result.returncode == 0:
         return result.stdout
-    if result.returncode == 1:
+    if result.returncode == 1 and result.stderr.strip().lower().startswith("no crontab for "):
         return ""
     raise RuntimeError(result.stderr.strip() or "Failed to read crontab")
 
@@ -344,17 +344,24 @@ def _strip_managed_cron_block(existing: str) -> str:
     inside_block = False
     for line in lines:
         if line == MANAGED_CRON_BEGIN:
+            if inside_block:
+                raise ValueError("Nested BEGIN OMNIUS marker; refusing to replace crontab")
             inside_block = True
             continue
         if line == MANAGED_CRON_END:
+            if not inside_block:
+                raise ValueError("Unmatched END OMNIUS marker; refusing to replace crontab")
             inside_block = False
             continue
         if not inside_block:
             kept.append(line)
+    if inside_block:
+        raise ValueError("Missing END OMNIUS marker; refusing to replace crontab")
     return "\n".join(kept).rstrip("\n")
 
 
 def _extract_managed_cron_block(existing: str) -> str | None:
+    _strip_managed_cron_block(existing)  # Validate markers before reporting installation health.
     lines = existing.splitlines()
     collected: list[str] = []
     inside_block = False

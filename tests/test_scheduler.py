@@ -1,4 +1,5 @@
 import plistlib
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,7 @@ from omnius.scheduler import (
     build_scheduler_environment,
     install_launchd_schedule,
     inspect_launchd_schedule,
+    install_cron_schedule,
     render_cron_block,
     render_launchd_plist,
     replace_managed_cron_block,
@@ -18,6 +20,27 @@ from omnius.scheduler import (
 
 
 class CronSchedulerTests(unittest.TestCase):
+    def test_install_preserves_crontab_when_read_fails(self) -> None:
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 1, "", "crontab: permission denied")
+
+        with patch("omnius.scheduler.subprocess.run", side_effect=run):
+            with self.assertRaisesRegex(RuntimeError, "permission denied"):
+                install_cron_schedule(schedule="0 21 * * *", command=["omnius", "run"])
+        self.assertEqual(calls, [["crontab", "-l"]])
+
+    def test_install_rejects_broken_managed_block_before_writing(self) -> None:
+        for existing in (
+            "# BEGIN OMNIUS\n0 0 * * * unrelated-job\n",
+            "# END OMNIUS\n0 0 * * * unrelated-job\n",
+            "# BEGIN OMNIUS\n# BEGIN OMNIUS\n# END OMNIUS\n",
+        ):
+            with self.subTest(existing=existing), self.assertRaisesRegex(ValueError, "OMNIUS"):
+                replace_managed_cron_block(existing, "0 21 * * *", ["omnius", "run"])
+
     def test_cron_rejects_malformed_fields_and_embedded_newlines(self) -> None:
         for schedule in ("60 21 * * *", "0 24 * * *", "0 21 0 * *", "0 21 * 13 *",
                          "0 21 * * 8", "0 21 * * 4-1", "*/0 * * * *",
