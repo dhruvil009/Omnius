@@ -92,6 +92,8 @@ class WorkerResult:
 
 
 class RunnerAdapter(ABC):
+    text_timeout_seconds: float = 600.0
+
     @property
     @abstractmethod
     def name(self) -> str:

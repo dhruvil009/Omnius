@@ -65,7 +65,7 @@ class ClaudeRunner(RunnerAdapter):
     def invoke_planner(self, *, task_id: str, prompt: str) -> PlannerInvocation:
         if self.planner_dayprep_mode == "real":
             command = self._build_text_command(prompt)
-            output, returncode = run_runner_text_command(command)
+            output, returncode = run_runner_text_command(command, timeout_seconds=self.text_timeout_seconds)
             return PlannerInvocation(
                 runner_name=self.name,
                 task_id=task_id,
@@ -84,7 +84,7 @@ class ClaudeRunner(RunnerAdapter):
     def invoke_dayprep(self, *, task_id: str, prompt: str) -> DayPrepInvocation:
         if self.planner_dayprep_mode == "real":
             command = self._build_text_command(prompt)
-            output, returncode = run_runner_text_command(command)
+            output, returncode = run_runner_text_command(command, timeout_seconds=self.text_timeout_seconds)
             return DayPrepInvocation(
                 runner_name=self.name,
                 task_id=task_id,

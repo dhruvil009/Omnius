@@ -87,6 +87,24 @@ if sys.argv[2] != 'parent-exit':
         probe = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True, check=False)
         return probe.returncode == 0 and not probe.stdout.strip().startswith("Z")
 
+    def test_runner_text_invocations_honor_configured_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_runner = Path(tmp) / "slow-runner"
+            fake_runner.write_text("#!/bin/sh\nsleep 0.3\nprintf 'Finished\\n'\n", encoding="utf-8")
+            fake_runner.chmod(0o755)
+            with patch.dict(os.environ, {
+                "OMNIUS_CODEX_BIN": str(fake_runner),
+                "OMNIUS_CLAUDE_BIN": str(fake_runner),
+            }, clear=False):
+                for runner_class in (CodexRunner, ClaudeRunner):
+                    for method in ("invoke_planner", "invoke_dayprep"):
+                        with self.subTest(runner=runner_class.__name__, method=method):
+                            runner = runner_class(planner_dayprep_mode="real")
+                            runner.text_timeout_seconds = 0.05
+
+                            with self.assertRaises(subprocess.TimeoutExpired):
+                                getattr(runner, method)(task_id="text-run", prompt="Produce text")
+
     def test_usage_rejects_negative_and_nonfinite_costs(self) -> None:
         for cost in (-0.01, float("nan"), float("inf"), -float("inf"), 10 ** 1000):
             with self.subTest(cost=cost), self.assertRaisesRegex(ValueError, "cost_usd"):
