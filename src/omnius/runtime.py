@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+import fcntl
 import json
 import os
 from pathlib import Path
 import signal
 import tempfile
-from typing import Callable
+from typing import Callable, Iterator
 
 
 PidChecker = Callable[[int], bool]
@@ -29,21 +31,23 @@ class PipelineLock:
     path: Path
 
     def update_worker(self, *, active_worker_pid: int | None, active_worker_pgid: int | None) -> None:
-        payload = read_pipeline_pid(self.state_dir)
-        if payload is None or payload.get("pipeline_id") != self.pipeline_id or payload.get("pid") != os.getpid():
-            return
-        payload["active_worker_pid"] = active_worker_pid
-        payload["active_worker_pgid"] = active_worker_pgid
-        payload["updated_at"] = _now_iso()
-        _write_json_atomic(self.path, payload)
+        with _pipeline_state_guard(self.state_dir):
+            payload = read_pipeline_pid(self.state_dir)
+            if payload is None or payload.get("pipeline_id") != self.pipeline_id or payload.get("pid") != os.getpid():
+                return
+            payload["active_worker_pid"] = active_worker_pid
+            payload["active_worker_pgid"] = active_worker_pgid
+            payload["updated_at"] = _now_iso()
+            _write_json_atomic(self.path, payload)
 
     def release(self) -> None:
-        payload = read_pipeline_pid(self.state_dir)
-        if payload is None:
-            return
-        if payload.get("pipeline_id") != self.pipeline_id or payload.get("pid") != os.getpid():
-            return
-        self.path.unlink(missing_ok=True)
+        with _pipeline_state_guard(self.state_dir):
+            payload = read_pipeline_pid(self.state_dir)
+            if payload is None:
+                return
+            if payload.get("pipeline_id") != self.pipeline_id or payload.get("pid") != os.getpid():
+                return
+            self.path.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -72,7 +76,6 @@ def acquire_pipeline_lock(
     checker = pid_checker or pid_is_alive
     state_dir.mkdir(parents=True, exist_ok=True)
     path = _pipeline_pid_path(state_dir)
-    stale_payload = _remove_stale_lock_if_present(path=path, pid_checker=checker)
     payload: dict[str, object] = {
         "pid": os.getpid(),
         "pipeline_id": pipeline_id,
@@ -83,28 +86,21 @@ def acquire_pipeline_lock(
         "active_worker_pid": None,
         "active_worker_pgid": None,
     }
-    if stale_payload is not None:
-        payload["stale_replaced"] = _stale_summary(stale_payload)
-
-    try:
-        with path.open("x", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-    except FileExistsError:
-        existing = read_pipeline_pid(state_dir) or {}
-        if _payload_pid_is_alive(existing, checker):
-            raise PipelineAlreadyRunning(existing)
-        path.unlink(missing_ok=True)
-        with path.open("x", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    with _pipeline_state_guard(state_dir):
+        stale_payload = _remove_stale_lock_if_present(path=path, pid_checker=checker)
+        if stale_payload is not None:
+            payload["stale_replaced"] = _stale_summary(stale_payload)
+        _write_json_atomic(path, payload)
 
     return PipelineLock(state_dir=state_dir, pipeline_id=pipeline_id, path=path)
 
 
 def read_pipeline_pid(state_dir: Path) -> dict[str, object] | None:
     path = _pipeline_pid_path(state_dir)
-    if not path.exists():
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
         return None
-    text = path.read_text(encoding="utf-8").strip()
     if not text:
         return None
     payload = json.loads(text)
@@ -119,13 +115,14 @@ def recover_pipeline_lock(
     pid_checker: PidChecker = None,
 ) -> RuntimeRecoveryResult:
     checker = pid_checker or pid_is_alive
-    payload = read_pipeline_pid(state_dir)
-    if payload is None:
-        return RuntimeRecoveryResult(status="no_lock", payload=None, removed_lock=False)
-    if _payload_pid_is_alive(payload, checker):
-        return RuntimeRecoveryResult(status="running", payload=payload, removed_lock=False)
-    _pipeline_pid_path(state_dir).unlink(missing_ok=True)
-    return RuntimeRecoveryResult(status="stale_removed", payload=payload, removed_lock=True)
+    with _pipeline_state_guard(state_dir):
+        payload = read_pipeline_pid(state_dir)
+        if payload is None:
+            return RuntimeRecoveryResult(status="no_lock", payload=None, removed_lock=False)
+        if _payload_pid_is_alive(payload, checker):
+            return RuntimeRecoveryResult(status="running", payload=payload, removed_lock=False)
+        _pipeline_pid_path(state_dir).unlink(missing_ok=True)
+        return RuntimeRecoveryResult(status="stale_removed", payload=payload, removed_lock=True)
 
 
 def stop_pipeline(
@@ -138,6 +135,26 @@ def stop_pipeline(
     kill_pgid: KillPid = os.killpg,
 ) -> RuntimeStopResult:
     checker = pid_checker or pid_is_alive
+    with _pipeline_state_guard(state_dir):
+        return _stop_pipeline_locked(
+            state_dir=state_dir,
+            dry_run=dry_run,
+            force=force,
+            checker=checker,
+            kill_pid=kill_pid,
+            kill_pgid=kill_pgid,
+        )
+
+
+def _stop_pipeline_locked(
+    *,
+    state_dir: Path,
+    dry_run: bool,
+    force: bool,
+    checker: PidChecker,
+    kill_pid: KillPid,
+    kill_pgid: KillPid,
+) -> RuntimeStopResult:
     payload = read_pipeline_pid(state_dir)
     if payload is None:
         return RuntimeStopResult(status="no_lock", payload=None, removed_lock=False, signaled=[])
@@ -184,6 +201,24 @@ def pid_is_alive(pid: int) -> bool:
 
 def _pipeline_pid_path(state_dir: Path) -> Path:
     return state_dir / "pipeline.pid"
+
+
+@contextmanager
+def _pipeline_state_guard(state_dir: Path) -> Iterator[None]:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    # The guard inode must persist: unlinking it lets separate contenders lock
+    # different files. Keep replaceable diagnostics in pipeline.pid instead.
+    # Defer handlers that call release() until this transaction has unlocked.
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+    try:
+        with (state_dir / ".pipeline.lock").open("a") as guard:
+            fcntl.flock(guard.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(guard.fileno(), fcntl.LOCK_UN)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
 
 
 def _remove_stale_lock_if_present(*, path: Path, pid_checker: PidChecker) -> dict[str, object] | None:
@@ -254,10 +289,13 @@ def _write_json_atomic(path: Path, payload: dict[str, object]) -> None:
         suffix=".tmp",
         text=True,
     )
-    os.close(descriptor)
     temp_path = Path(temp_name)
-    temp_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(temp_path, path)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        os.replace(temp_path, path)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 def _now_iso() -> str:
