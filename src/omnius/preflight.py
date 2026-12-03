@@ -202,6 +202,7 @@ def run_preflight(
     runner: RunnerAdapter,
     repo_path: Path,
     capability_policy: dict[str, str],
+    additional_repo_paths: list[Path] | None = None,
     check_github: bool = True,
     check_repo_state: bool = False,
     check_filesystem: bool = False,
@@ -224,6 +225,16 @@ def run_preflight(
         if check_repo_state and repo_status.exists and repo_status.is_git_repo
         else RepoStateCheck(clean=True, merge_in_progress=False, rebase_in_progress=False, detail="not checked")
     )
+    repo_statuses = [repo_status]
+    repo_states = [repo_state_status]
+    for additional_path in additional_repo_paths or []:
+        additional_status = _default_repo_check(additional_path)
+        repo_statuses.append(additional_status)
+        repo_states.append(
+            _default_repo_state_check(additional_path)
+            if check_repo_state and additional_status.exists and additional_status.is_git_repo
+            else RepoStateCheck(clean=True, merge_in_progress=False, rebase_in_progress=False, detail="not checked")
+        )
     filesystem_status = filesystem_check or (
         _default_filesystem_check(workspace_home=workspace_home, journal_dir=journal_dir)
         if check_filesystem
@@ -282,8 +293,8 @@ def run_preflight(
             "runner_available": capability.available,
         }
 
-    repo_ok = repo_status.exists and repo_status.is_git_repo
-    repo_state_ok = repo_state_status.clean and not repo_state_status.merge_in_progress and not repo_state_status.rebase_in_progress
+    repo_ok = all(repo.exists and repo.is_git_repo for repo in repo_statuses)
+    repo_state_ok = all(state.clean and not state.merge_in_progress and not state.rebase_in_progress for state in repo_states)
     available_capabilities = sorted(
         capability_name
         for capability_name, capability_entry in capability_payload.items()
@@ -329,6 +340,12 @@ def run_preflight(
             "rebase_in_progress": repo_state_status.rebase_in_progress,
             "detail": repo_state_status.detail,
         },
+        "repos": [
+            {"path": str(repo.path), "exists": repo.exists, "is_git_repo": repo.is_git_repo,
+             "clean": state.clean, "merge_in_progress": state.merge_in_progress,
+             "rebase_in_progress": state.rebase_in_progress, "detail": state.detail}
+            for repo, state in zip(repo_statuses, repo_states)
+        ],
         "filesystem": {"ok": filesystem_status.ok, "detail": filesystem_status.detail},
         "disk": {
             "path": str(disk_status.path),

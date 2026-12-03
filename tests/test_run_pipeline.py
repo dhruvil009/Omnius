@@ -18,6 +18,27 @@ PYTHON = sys.executable
 
 @unittest.skipIf(sys.version_info < (3, 11), "package requires Python >= 3.11")
 class RunPipelineTests(unittest.TestCase):
+    def test_run_checks_secondary_repositories_before_starting_workers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / ".omnius"
+            primary = self._create_repo_with_origin(root)
+            secondary_root = root / "secondary"
+            secondary_root.mkdir()
+            secondary = self._create_repo_with_origin(secondary_root)
+            (secondary / "unfinished.txt").write_text("user work")
+            self._write_config(home=home, repo=primary)
+            with (home / "omnius.toml").open("a") as config:
+                config.write(f'\n[[repos]]\nslug = "secondary"\npath = "{secondary}"\n'
+                             'branch = "main"\nrole = "secondary"\nlabels = []\n')
+            self._write_local_task(home)
+            fake_bin, fake_codex = self._write_fake_run_binaries(root)
+            result = self._run_cli(home=home, fake_bin=fake_bin, extra_env={"OMNIUS_CODEX_BIN": str(fake_codex)})
+            self.assertEqual(result.returncode, 1, result.stderr)
+            [log] = (home / "journal").rglob("dispatch_log.json")
+            self.assertEqual(json.loads(log.read_text())["pipeline"]["abort_reason"], "repo_state")
+            self.assertEqual(list(log.parent.glob("*_stdout.json")), [])
+
     def test_run_command_executes_local_task_to_completion_and_archives_it(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

@@ -434,6 +434,7 @@ def run_command(_args: argparse.Namespace) -> int:
             preflight = run_preflight(
                 runner=runner,
                 repo_path=Path(primary_repo.path).expanduser(),
+                additional_repo_paths=[Path(repo.path).expanduser() for repo in config.repos[1:]],
                 capability_policy=_capability_policy(config),
                 check_github=_github_checks_enabled(),
                 check_repo_state=True,
