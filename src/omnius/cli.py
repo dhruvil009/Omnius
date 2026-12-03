@@ -403,208 +403,207 @@ def run_command(_args: argparse.Namespace) -> int:
         return 1
 
     previous_signal_handlers = _install_runtime_signal_handlers(pipeline_lock)
-    initialize_dispatch_log(
-        dispatch_log_path,
-        pipeline_id=pipeline_id,
-        runner_name=runner.name,
-        repo_slug=primary_repo.slug if primary_repo is not None else "<none>",
-        branch=primary_repo.branch if primary_repo is not None else "<none>",
-    )
-    update_dispatch_log(
-        dispatch_log_path,
-        patch={
-            "pipeline": {
-                "status": "running",
-                "run_date": run_date,
-                "journal_dir": str(journal_dir),
-                "started_at": run_started_at.isoformat(),
-            },
-        },
-    )
-    if primary_repo is None:
-        exit_code = _finalize_pipeline_failure(
-            dispatch_log_path,
-            abort_reason="config",
-            error="Config must define at least one repo for 'omnius run'",
-        )
-        _release_runtime_lock(pipeline_lock, previous_signal_handlers)
-        return exit_code
-
     try:
-        preflight = run_preflight(
-            runner=runner,
-            repo_path=Path(primary_repo.path).expanduser(),
-            capability_policy=_capability_policy(config),
-            check_github=_github_checks_enabled(),
-            check_repo_state=True,
-            check_filesystem=True,
-            check_disk=True,
-            workspace_home=workspace_home,
-            journal_dir=journal_dir,
+        initialize_dispatch_log(
+            dispatch_log_path,
+            pipeline_id=pipeline_id,
+            runner_name=runner.name,
+            repo_slug=primary_repo.slug if primary_repo is not None else "<none>",
+            branch=primary_repo.branch if primary_repo is not None else "<none>",
         )
-        preflight_payload = {
-            "ok": preflight.ok,
-            "abort_reason": preflight.abort_reason,
-            "runner_name": preflight.runner_name,
-            "payload": preflight.payload,
-        }
-        _write_json(journal_dir / "preflight.json", preflight_payload)
         update_dispatch_log(
             dispatch_log_path,
             patch={
-                "preflight": preflight_payload,
+                "pipeline": {
+                    "status": "running",
+                    "run_date": run_date,
+                    "journal_dir": str(journal_dir),
+                    "started_at": run_started_at.isoformat(),
+                },
             },
         )
-        if not preflight.ok:
+        if primary_repo is None:
+            exit_code = _finalize_pipeline_failure(
+                dispatch_log_path,
+                abort_reason="config",
+                error="Config must define at least one repo for 'omnius run'",
+            )
+            return exit_code
+
+        try:
+            preflight = run_preflight(
+                runner=runner,
+                repo_path=Path(primary_repo.path).expanduser(),
+                capability_policy=_capability_policy(config),
+                check_github=_github_checks_enabled(),
+                check_repo_state=True,
+                check_filesystem=True,
+                check_disk=True,
+                workspace_home=workspace_home,
+                journal_dir=journal_dir,
+            )
+            preflight_payload = {
+                "ok": preflight.ok,
+                "abort_reason": preflight.abort_reason,
+                "runner_name": preflight.runner_name,
+                "payload": preflight.payload,
+            }
+            _write_json(journal_dir / "preflight.json", preflight_payload)
             update_dispatch_log(
                 dispatch_log_path,
                 patch={
-                    "pipeline": {
-                        "status": "aborted",
-                        "ended_at": datetime.now().astimezone().isoformat(),
-                        "abort_reason": preflight.abort_reason,
-                    },
+                    "preflight": preflight_payload,
                 },
             )
-            _release_runtime_lock(pipeline_lock, previous_signal_handlers)
-            return 1
-
-        prefetch_snapshot = collect_prefetch_snapshot(
-            workspace_home,
-            today=run_started_at.date(),
-        )
-        update_dispatch_log(
-            dispatch_log_path,
-            patch={
-                "snapshot": {
-                    "pending_approval_count": len(prefetch_snapshot.pending_approval_filenames),
-                }
-            },
-        )
-        planner_prompt = build_planner_prompt(
-            template=load_planner_prompt_template(),
-            run_date=run_date,
-            journal_dir=str(journal_dir),
-            repos_table=_render_repos_table(config.repos),
-            local_tasks=prefetch_snapshot.local_tasks_section,
-            recurring_tasks=prefetch_snapshot.recurring_tasks_section,
-            github_issues="<none>",
-            pr_review_comments="<none>",
-            pending_approval=prefetch_snapshot.pending_approval_section,
-        )
-        (journal_dir / "planner_prompt.md").write_text(planner_prompt, encoding="utf-8")
-
-        planner_started_at = datetime.now().astimezone()
-        planner_invocation = runner.invoke_planner(task_id="milestone-1-run", prompt=planner_prompt)
-        planner_ended_at = datetime.now().astimezone()
-        synthesized_planner_response = _build_manifest_response(
-            workspace_home=workspace_home,
-            run_date=run_date,
-            journal_dir=journal_dir,
-            local_task_entries=prefetch_snapshot.local_task_entries,
-            due_recurring_task_entries=prefetch_snapshot.due_recurring_task_entries,
-            default_task_budget_minutes=config.global_config.default_task_budget_minutes,
-            planner_plan_text=planner_invocation.plan_text,
-        )
-        planner_selection = choose_planner_response_with_metadata(
-            planner_output=planner_invocation.plan_text,
-            fallback_manifest_response=synthesized_planner_response,
-        )
-        planner_response = planner_selection.response_text
-        (journal_dir / "planner_response.json").write_text(planner_response, encoding="utf-8")
-
-        manifest = parse_planner_response(planner_response)
-        validate_manifest(manifest, allowed_repo_slugs={repo.slug for repo in config.repos})
-        _write_json(journal_dir / "manifest.json", manifest)
-        planner_pipeline_patch: dict[str, object] = {}
-        if planner_invocation.usage is not None and planner_invocation.usage.cost_usd is not None:
-            planner_pipeline_patch["planner_cost_usd"] = planner_invocation.usage.cost_usd
-        update_dispatch_log(
-            dispatch_log_path,
-            patch={
-                "pipeline": planner_pipeline_patch,
-                "planner": {
-                    "task_id": planner_invocation.task_id,
-                    "runner_name": planner_invocation.runner_name,
-                    "command": planner_invocation.command,
-                    "returncode": planner_invocation.returncode,
-                    "used_runner_output": planner_selection.used_runner_output,
-                    "fallback_reason": planner_selection.fallback_reason,
-                    "recurring_state": {
-                        "suspect_path": (
-                            str(prefetch_snapshot.recurring_state_suspect_path)
-                            if prefetch_snapshot.recurring_state_suspect_path is not None
-                            else None
-                        )
+            if not preflight.ok:
+                update_dispatch_log(
+                    dispatch_log_path,
+                    patch={
+                        "pipeline": {
+                            "status": "aborted",
+                            "ended_at": datetime.now().astimezone().isoformat(),
+                            "abort_reason": preflight.abort_reason,
+                        },
                     },
-                }
-            },
-        )
-        if planner_invocation.usage is not None:
-            write_session_cost_record(
-                costs_dir=workspace_home / "costs",
-                session=SessionCostRecord(
-                    file_stem=f"{run_date}_{journal_dir.name}_planner",
-                    session_name="planner",
-                    started_at=planner_started_at.isoformat(),
-                    ended_at=planner_ended_at.isoformat(),
-                    status="SUCCESS",
-                    usage=planner_invocation.usage,
+                )
+                return 1
+
+            prefetch_snapshot = collect_prefetch_snapshot(
+                workspace_home,
+                today=run_started_at.date(),
+            )
+            update_dispatch_log(
+                dispatch_log_path,
+                patch={
+                    "snapshot": {
+                        "pending_approval_count": len(prefetch_snapshot.pending_approval_filenames),
+                    }
+                },
+            )
+            planner_prompt = build_planner_prompt(
+                template=load_planner_prompt_template(),
+                run_date=run_date,
+                journal_dir=str(journal_dir),
+                repos_table=_render_repos_table(config.repos),
+                local_tasks=prefetch_snapshot.local_tasks_section,
+                recurring_tasks=prefetch_snapshot.recurring_tasks_section,
+                github_issues="<none>",
+                pr_review_comments="<none>",
+                pending_approval=prefetch_snapshot.pending_approval_section,
+            )
+            (journal_dir / "planner_prompt.md").write_text(planner_prompt, encoding="utf-8")
+
+            planner_started_at = datetime.now().astimezone()
+            planner_invocation = runner.invoke_planner(task_id="milestone-1-run", prompt=planner_prompt)
+            planner_ended_at = datetime.now().astimezone()
+            synthesized_planner_response = _build_manifest_response(
+                workspace_home=workspace_home,
+                run_date=run_date,
+                journal_dir=journal_dir,
+                local_task_entries=prefetch_snapshot.local_task_entries,
+                due_recurring_task_entries=prefetch_snapshot.due_recurring_task_entries,
+                default_task_budget_minutes=config.global_config.default_task_budget_minutes,
+                planner_plan_text=planner_invocation.plan_text,
+            )
+            planner_selection = choose_planner_response_with_metadata(
+                planner_output=planner_invocation.plan_text,
+                fallback_manifest_response=synthesized_planner_response,
+            )
+            planner_response = planner_selection.response_text
+            (journal_dir / "planner_response.json").write_text(planner_response, encoding="utf-8")
+
+            manifest = parse_planner_response(planner_response)
+            validate_manifest(manifest, allowed_repo_slugs={repo.slug for repo in config.repos})
+            _write_json(journal_dir / "manifest.json", manifest)
+            planner_pipeline_patch: dict[str, object] = {}
+            if planner_invocation.usage is not None and planner_invocation.usage.cost_usd is not None:
+                planner_pipeline_patch["planner_cost_usd"] = planner_invocation.usage.cost_usd
+            update_dispatch_log(
+                dispatch_log_path,
+                patch={
+                    "pipeline": planner_pipeline_patch,
+                    "planner": {
+                        "task_id": planner_invocation.task_id,
+                        "runner_name": planner_invocation.runner_name,
+                        "command": planner_invocation.command,
+                        "returncode": planner_invocation.returncode,
+                        "used_runner_output": planner_selection.used_runner_output,
+                        "fallback_reason": planner_selection.fallback_reason,
+                        "recurring_state": {
+                            "suspect_path": (
+                                str(prefetch_snapshot.recurring_state_suspect_path)
+                                if prefetch_snapshot.recurring_state_suspect_path is not None
+                                else None
+                            )
+                        },
+                    }
+                },
+            )
+            if planner_invocation.usage is not None:
+                write_session_cost_record(
+                    costs_dir=workspace_home / "costs",
+                    session=SessionCostRecord(
+                        file_stem=f"{run_date}_{journal_dir.name}_planner",
+                        session_name="planner",
+                        started_at=planner_started_at.isoformat(),
+                        ended_at=planner_ended_at.isoformat(),
+                        status="SUCCESS",
+                        usage=planner_invocation.usage,
+                    ),
+                )
+            dispatch_result = dispatch_manifest(
+                manifest=manifest,
+                runner=runner,
+                config=config,
+                workspace_home=workspace_home,
+                journal_dir=journal_dir,
+                dispatch_log_path=dispatch_log_path,
+                planner_usage=planner_invocation.usage,
+                worker_observer=lambda pid, pgid: pipeline_lock.update_worker(
+                    active_worker_pid=pid,
+                    active_worker_pgid=pgid,
                 ),
             )
-        dispatch_result = dispatch_manifest(
-            manifest=manifest,
-            runner=runner,
-            config=config,
-            workspace_home=workspace_home,
-            journal_dir=journal_dir,
-            dispatch_log_path=dispatch_log_path,
-            planner_usage=planner_invocation.usage,
-            worker_observer=lambda pid, pgid: pipeline_lock.update_worker(
-                active_worker_pid=pid,
-                active_worker_pgid=pgid,
-            ),
-        )
-        dayprep_result = run_dayprep(
-            runner=runner,
-            workspace_home=workspace_home,
-            journal_dir=journal_dir,
-            dispatch_log_path=dispatch_log_path,
-        )
+            dayprep_result = run_dayprep(
+                runner=runner,
+                workspace_home=workspace_home,
+                journal_dir=journal_dir,
+                dispatch_log_path=dispatch_log_path,
+            )
+            update_dispatch_log(
+                dispatch_log_path,
+                patch={
+                    "dayprep": {
+                        "brief_path": str(dayprep_result.brief_path),
+                        "latest_brief_path": str(dayprep_result.latest_brief_path),
+                        "used_fallback": dayprep_result.used_fallback,
+                        "warning_banner": dayprep_result.warning_banner,
+                        "command": dayprep_result.command,
+                        "returncode": dayprep_result.returncode,
+                    }
+                },
+            )
+        except Exception as exc:
+            exit_code = _finalize_pipeline_failure(
+                dispatch_log_path,
+                abort_reason="pipeline_error",
+                error=str(exc),
+            )
+            return exit_code
+
         update_dispatch_log(
             dispatch_log_path,
             patch={
-                "dayprep": {
-                    "brief_path": str(dayprep_result.brief_path),
-                    "latest_brief_path": str(dayprep_result.latest_brief_path),
-                    "used_fallback": dayprep_result.used_fallback,
-                    "warning_banner": dayprep_result.warning_banner,
-                    "command": dayprep_result.command,
-                    "returncode": dayprep_result.returncode,
-                }
+                "pipeline": {
+                    "status": "completed",
+                    "ended_at": datetime.now().astimezone().isoformat(),
+                },
             },
         )
-    except Exception as exc:
-        exit_code = _finalize_pipeline_failure(
-            dispatch_log_path,
-            abort_reason="pipeline_error",
-            error=str(exc),
-        )
-        _release_runtime_lock(pipeline_lock, previous_signal_handlers)
+        exit_code = 0 if _all_tasks_succeeded(dispatch_result) else 1
         return exit_code
-
-    update_dispatch_log(
-        dispatch_log_path,
-        patch={
-            "pipeline": {
-                "status": "completed",
-                "ended_at": datetime.now().astimezone().isoformat(),
-            },
-        },
-    )
-    exit_code = 0 if _all_tasks_succeeded(dispatch_result) else 1
-    _release_runtime_lock(pipeline_lock, previous_signal_handlers)
-    return exit_code
+    finally:
+        _release_runtime_lock(pipeline_lock, previous_signal_handlers)
 
 
 def _resolve_workspace_home() -> Path:
@@ -952,9 +951,7 @@ def _install_runtime_signal_handlers(pipeline_lock: object) -> dict[int, object]
     previous_handlers: dict[int, object] = {}
 
     def handle_signal(signum: int, _frame: object) -> None:
-        release = getattr(pipeline_lock, "release", None)
-        if callable(release):
-            release()
+        # Unwind worker cleanup before the outer finally releases the lock.
         previous = previous_handlers.get(signum)
         if callable(previous):
             previous(signum, _frame)

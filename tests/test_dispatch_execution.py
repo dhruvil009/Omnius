@@ -1,4 +1,6 @@
 import json
+import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -9,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from omnius.config import CapabilityConfig, GlobalConfig, OmniusConfig, RepoConfig, RunnerSelection
-from omnius.dispatcher import DispatchTask, _render_worker_prompt, dispatch_manifest, initialize_dispatch_log
+from omnius.dispatcher import DispatchTask, _render_worker_prompt, _run_worker_process, dispatch_manifest, initialize_dispatch_log
 from omnius.runners.base import DayPrepInvocation, PlannerInvocation, RunnerAdapter, RunnerCapability, RunnerHealth, WorkerRequest
 
 
@@ -41,6 +43,44 @@ class FakeRunner(RunnerAdapter):
 
 
 class DispatchExecutionTests(unittest.TestCase):
+    def test_worker_process_is_reaped_on_interruption_or_observer_failure(self) -> None:
+        for failure in ("observer", "wait"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                runner = FakeRunner(self._write_worker_script(root / "worker.sh", "sleep 300\n"))
+                request = WorkerRequest("O00001", "prompt", root / "prompt", root, root, "branch", "main", 1)
+                processes = []
+                original_popen = subprocess.Popen
+
+                def spawn(*args, **kwargs):
+                    process = original_popen(*args, **kwargs)
+                    processes.append(process)
+                    if failure == "wait":
+                        original_wait = process.wait
+                        def interrupt_once(*args, **kwargs):
+                            process.wait = original_wait
+                            raise KeyboardInterrupt
+                        process.wait = interrupt_once
+                    return process
+
+                def observe(pid, pgid):
+                    if failure == "observer" and pid is not None:
+                        raise RuntimeError("observer failed")
+
+                try:
+                    with patch("omnius.dispatcher.subprocess.Popen", side_effect=spawn):
+                        with self.assertRaises(RuntimeError if failure == "observer" else KeyboardInterrupt):
+                            _run_worker_process(
+                                runner=runner, request=request, stdout_path=root / "stdout",
+                                stderr_path=root / "stderr", worker_observer=observe,
+                            )
+                    self.assertIsNotNone(processes[0].poll(), "worker survived failed dispatch")
+                finally:
+                    for process in processes:
+                        if process.poll() is None:
+                            os.killpg(process.pid, signal.SIGKILL)
+                            process.wait(timeout=5)
+
     def test_render_worker_prompt_selects_task_type_specific_templates(self) -> None:
         expectations = {
             "implementation": "Quality phases:",

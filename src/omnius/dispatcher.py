@@ -520,24 +520,25 @@ def _run_worker_process(
                 text=True,
                 start_new_session=True,
             )
-            if worker_observer is not None:
-                worker_observer(process.pid, _process_group_id(process.pid))
             try:
+                if worker_observer is not None:
+                    worker_observer(process.pid, _process_group_id(process.pid))
                 timeout_seconds = request.max_time_minutes * 60
                 try:
                     process.wait(timeout=timeout_seconds)
                 except subprocess.TimeoutExpired as exc:
-                    _terminate_process_group(process)
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        pass
                     raise _WorkerTimeout from exc
                 if process.returncode not in (0, 1):
                     # Non-zero exit codes are still interpreted through the JSON envelope.
                     return
+            except BaseException:
+                # Includes cancellation and failures in runtime bookkeeping. The
+                # worktree and runtime lock must outlive every worker process.
+                _terminate_process_group(process)
+                process.wait(timeout=5)
+                raise
             finally:
-                if worker_observer is not None:
+                if worker_observer is not None and process.poll() is not None:
                     worker_observer(None, None)
 
 
