@@ -21,6 +21,30 @@ from omnius.runtime import (
 
 
 class RuntimeLockTests(unittest.TestCase):
+    def test_released_handle_cannot_mutate_a_later_run_with_same_id(self) -> None:
+        for operation in ("update_worker", "release"):
+            with self.subTest(operation=operation):
+                with tempfile.TemporaryDirectory() as tmp:
+                    state_dir = Path(tmp)
+                    kwargs = dict(
+                        state_dir=state_dir,
+                        pipeline_id="same-id",
+                        journal_dir=state_dir / "journal",
+                        runner_name="codex",
+                    )
+                    old_lock = acquire_pipeline_lock(**kwargs)
+                    old_lock.release()
+                    new_lock = acquire_pipeline_lock(**kwargs)
+                    payload = read_pipeline_pid(state_dir)
+
+                    if operation == "release":
+                        old_lock.release()
+                    else:
+                        old_lock.update_worker(active_worker_pid=5678, active_worker_pgid=None)
+
+                    self.assertEqual(read_pipeline_pid(state_dir), payload)
+                    new_lock.release()
+
     def test_concurrent_acquisition_during_publication_has_one_owner(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp) / "state"

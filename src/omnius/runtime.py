@@ -10,6 +10,7 @@ from pathlib import Path
 import signal
 import tempfile
 from typing import Callable, Iterator
+from uuid import uuid4
 
 
 PidChecker = Callable[[int], bool]
@@ -29,11 +30,19 @@ class PipelineLock:
     state_dir: Path
     pipeline_id: str
     path: Path
+    token: str
+
+    def _owns_payload(self, payload: dict[str, object]) -> bool:
+        return (
+            payload.get("pipeline_id") == self.pipeline_id
+            and payload.get("pid") == os.getpid()
+            and payload.get("lock_token") == self.token
+        )
 
     def update_worker(self, *, active_worker_pid: int | None, active_worker_pgid: int | None) -> None:
         with _pipeline_state_guard(self.state_dir):
             payload = read_pipeline_pid(self.state_dir)
-            if payload is None or payload.get("pipeline_id") != self.pipeline_id or payload.get("pid") != os.getpid():
+            if payload is None or not self._owns_payload(payload):
                 return
             payload["active_worker_pid"] = active_worker_pid
             payload["active_worker_pgid"] = active_worker_pgid
@@ -43,9 +52,7 @@ class PipelineLock:
     def release(self) -> None:
         with _pipeline_state_guard(self.state_dir):
             payload = read_pipeline_pid(self.state_dir)
-            if payload is None:
-                return
-            if payload.get("pipeline_id") != self.pipeline_id or payload.get("pid") != os.getpid():
+            if payload is None or not self._owns_payload(payload):
                 return
             if _payload_worker_is_alive(payload, pid_is_alive):
                 return
@@ -78,9 +85,11 @@ def acquire_pipeline_lock(
     checker = pid_checker or pid_is_alive
     state_dir.mkdir(parents=True, exist_ok=True)
     path = _pipeline_pid_path(state_dir)
+    token = uuid4().hex
     payload: dict[str, object] = {
         "pid": os.getpid(),
         "pipeline_id": pipeline_id,
+        "lock_token": token,
         "journal_dir": str(journal_dir),
         "runner": runner_name,
         "started_at": _now_iso(),
@@ -94,7 +103,7 @@ def acquire_pipeline_lock(
             payload["stale_replaced"] = _stale_summary(stale_payload)
         _write_json_atomic(path, payload)
 
-    return PipelineLock(state_dir=state_dir, pipeline_id=pipeline_id, path=path)
+    return PipelineLock(state_dir=state_dir, pipeline_id=pipeline_id, path=path, token=token)
 
 
 def read_pipeline_pid(state_dir: Path) -> dict[str, object] | None:
