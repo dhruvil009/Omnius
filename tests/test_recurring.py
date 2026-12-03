@@ -131,6 +131,66 @@ class RecurringStateTests(unittest.TestCase):
 
 
 class RecurringDueCheckTests(unittest.TestCase):
+    def test_future_attempt_or_success_does_not_make_recurring_task_due(self) -> None:
+        for schedule in ("daily", "daily:weekdays", "weekly:mon", "monthly:4", "every:3d"):
+            for field in ("last_attempted", "last_succeeded"):
+                with self.subTest(schedule=schedule, field=field):
+                    entry = self._entry(schedule)
+                    state = {entry.task_id: {field: "2026-06-01", "last_status": "SUCCESS"}}
+
+                    due = filter_due_recurring_task_entries([entry], state, today=date(2026, 5, 4))
+
+                    self.assertEqual(due, [])
+
+    def test_future_failed_attempt_cannot_bypass_date_gate_with_immediate_retry(self) -> None:
+        entry = self._entry("daily", retry_on_failure="immediate")
+        state = {entry.task_id: {"last_attempted": "2026-05-05", "last_status": "FAILURE"}}
+
+        due = filter_due_recurring_task_entries([entry], state, today=date(2026, 5, 4))
+
+        self.assertEqual(due, [])
+
+    def test_due_checks_preserve_retry_and_schedule_boundaries(self) -> None:
+        cases = (
+            ("daily", "next_run", "2026-05-03", "SUCCESS", None, True),
+            ("daily", "next_run", "2026-05-04", "SUCCESS", None, False),
+            ("daily", "next_run", "2026-05-04", "FAILURE", None, False),
+            ("daily", "immediate", "2026-05-04", "FAILURE", None, True),
+            ("daily", "immediate", "2026-05-04", "FAILURE", "2026-05-05", False),
+            ("daily", "immediate", "2026-05-04", "FAILURE", "2026-05-04", True),
+            ("weekly:mon", "next_run", "2026-04-27", "SUCCESS", None, True),
+            ("monthly:4", "next_run", "2026-04-04", "SUCCESS", None, True),
+            ("every:3d", "next_run", "2026-05-02", "SUCCESS", None, False),
+            ("every:3d", "next_run", "2026-05-01", "SUCCESS", None, True),
+        )
+        for schedule, retry, attempted, status, quarantine, expected_due in cases:
+            with self.subTest(schedule=schedule, retry=retry, attempted=attempted, status=status, quarantine=quarantine):
+                entry = self._entry(schedule, retry_on_failure=retry)
+                state = {entry.task_id: {
+                    "last_attempted": attempted,
+                    "last_status": status,
+                    "quarantined_until": quarantine,
+                }}
+
+                due = filter_due_recurring_task_entries([entry], state, today=date(2026, 5, 4))
+
+                self.assertEqual(bool(due), expected_due)
+
+    def _entry(self, schedule: str, *, retry_on_failure: str = "next_run") -> RecurringTaskEntry:
+        return RecurringTaskEntry(
+            task_id="R00001",
+            filename="R00001_task.md",
+            title="Recurring task",
+            repo_slug="example",
+            schedule=schedule,
+            task_type="implementation",
+            complexity="small",
+            max_time_minutes=None,
+            retry_on_failure=retry_on_failure,
+            only_if_last_succeeded=False,
+            body="body\n",
+        )
+
     def test_filter_due_recurring_task_entries_uses_schedule_and_state(self) -> None:
         entries = [
             RecurringTaskEntry(

@@ -137,9 +137,15 @@ def _quarantine_corrupt_state(state_path: Path, *, quarantined_at: datetime | No
 
 def _is_due(entry: RecurringTaskEntry, state_entry: dict[str, object] | None, *, today: date) -> bool:
     last_attempted_on = _parse_state_datetime(state_entry, "last_attempted")
-    _parse_state_datetime(state_entry, "last_succeeded")
+    last_succeeded_on = _parse_state_datetime(state_entry, "last_succeeded")
     last_status = _parse_state_status(state_entry, "last_status")
     quarantined_until = _parse_state_datetime(state_entry, "quarantined_until")
+
+    if (
+        (last_attempted_on is not None and last_attempted_on > today)
+        or (last_succeeded_on is not None and last_succeeded_on > today)
+    ):
+        return False
 
     if quarantined_until is not None and quarantined_until > today:
         return False
