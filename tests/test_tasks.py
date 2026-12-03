@@ -1,6 +1,10 @@
+from concurrent.futures import ThreadPoolExecutor
 import multiprocessing
+import os
+import signal
 import tempfile
 import textwrap
+from threading import Event
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -505,6 +509,84 @@ class RecurringTaskParsingTests(unittest.TestCase):
 
 
 class TaskCommandHelperTests(unittest.TestCase):
+    def test_task_readers_wait_for_a_relocation_to_finish(self) -> None:
+        readers = (
+            ("local", load_local_task_entries, []),
+            ("active", list_active_task_entries, []),
+            ("completed", list_completed_task_entries, ["O00001"]),
+            ("show", lambda home: [show_task_entry(home, "O00001")], ["O00001"]),
+        )
+        for name, reader, expected_ids in readers:
+            with self.subTest(reader=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    home = Path(tmp) / ".omnius"
+                    bootstrap_workspace(home)
+                    entry = add_local_task(home=home, title="Current task", repo_slug="example", body="Body")
+                    source_removed = Event()
+                    release_writer = Event()
+                    reader_started = Event()
+                    original_unlink = Path.unlink
+
+                    def pause_after_removing_source(path, *args, **kwargs):
+                        result = original_unlink(path, *args, **kwargs)
+                        if path == entry.path:
+                            source_removed.set()
+                            if not release_writer.wait(5):
+                                raise TimeoutError("Writer was not released")
+                        return result
+
+                    def read_snapshot():
+                        reader_started.set()
+                        return reader(home)
+
+                    with patch.object(Path, "unlink", pause_after_removing_source):
+                        with ThreadPoolExecutor(max_workers=2) as executor:
+                            writer = executor.submit(complete_local_task, home=home, task_id=entry.task_id)
+                            try:
+                                self.assertTrue(source_removed.wait(5))
+                                reading = executor.submit(read_snapshot)
+                                self.assertTrue(reader_started.wait(5))
+                                with self.assertRaises(TimeoutError):
+                                    reading.result(timeout=0.1)
+                            finally:
+                                release_writer.set()
+                            writer.result(timeout=5)
+                            snapshot = reading.result(timeout=5)
+
+                    self.assertEqual([item.task_id for item in snapshot], expected_ids)
+
+    def test_signal_after_index_publication_preserves_the_committed_task(self) -> None:
+        for interrupted_signal in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(interrupted_signal=interrupted_signal):
+                with tempfile.TemporaryDirectory() as tmp:
+                    home = Path(tmp) / ".omnius"
+                    bootstrap_workspace(home)
+                    original_replace = os.replace
+                    previous_handler = signal.getsignal(interrupted_signal)
+                    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})
+
+                    def interrupt(_signum, _frame):
+                        raise InterruptedError("Interrupted after index publication")
+
+                    def publish_then_interrupt(source, destination):
+                        original_replace(source, destination)
+                        os.kill(os.getpid(), interrupted_signal)
+
+                    try:
+                        signal.signal(interrupted_signal, interrupt)
+                        with patch("omnius.tasks.os.replace", publish_then_interrupt):
+                            with self.assertRaisesRegex(InterruptedError, "Interrupted after index publication"):
+                                add_local_task(home=home, title="New task", repo_slug="example", body="Body")
+                        self.assertEqual(
+                            signal.pthread_sigmask(signal.SIG_BLOCK, set()), previous_mask | {signal.SIGUSR1}
+                        )
+                    finally:
+                        signal.signal(interrupted_signal, previous_handler)
+                        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+
+                    self.assertTrue((home / "tasks" / "O00001_new_task.md").exists())
+                    self.assertEqual([entry.task_id for entry in list_active_task_entries(home)], ["O00001"])
+
     def test_concurrent_add_and_complete_preserve_every_task(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / ".omnius"

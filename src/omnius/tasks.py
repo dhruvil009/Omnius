@@ -7,6 +7,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import signal
 import tempfile
 from typing import Iterator
 
@@ -78,12 +79,16 @@ def _task_store_guard(home: Path) -> Iterator[None]:
     state_dir = home / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
     # Keep this inode in place so every command locks the same file.
-    with (state_dir / ".tasks.lock").open("a") as guard:
-        fcntl.flock(guard.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(guard.fileno(), fcntl.LOCK_UN)
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+    try:
+        with (state_dir / ".tasks.lock").open("a") as guard:
+            fcntl.flock(guard.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(guard.fileno(), fcntl.LOCK_UN)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
 
 
 def _write_index_atomic(path: Path, text: str) -> None:
@@ -115,6 +120,11 @@ def _task_path(home: Path, filename: str, *, subdirectory: str | None = None) ->
 
 
 def load_local_task_entries(home: Path) -> list[LocalTaskEntry]:
+    with _task_store_guard(home):
+        return _load_local_task_entries(home)
+
+
+def _load_local_task_entries(home: Path) -> list[LocalTaskEntry]:
     index_text = (home / "tasks.md").read_text(encoding="utf-8")
     active_section = _extract_active_section(index_text)
     entries: list[LocalTaskEntry] = []
@@ -143,6 +153,11 @@ def load_local_task_entries(home: Path) -> list[LocalTaskEntry]:
 
 
 def list_active_task_entries(home: Path) -> list[TaskCommandEntry]:
+    with _task_store_guard(home):
+        return _list_active_task_entries(home)
+
+
+def _list_active_task_entries(home: Path) -> list[TaskCommandEntry]:
     index_text = (home / "tasks.md").read_text(encoding="utf-8")
     active_section = _extract_active_section(index_text)
     entries: list[TaskCommandEntry] = []
@@ -178,6 +193,11 @@ def list_active_task_entries(home: Path) -> list[TaskCommandEntry]:
 
 
 def list_pending_task_entries(home: Path) -> list[TaskCommandEntry]:
+    with _task_store_guard(home):
+        return _list_pending_task_entries(home)
+
+
+def _list_pending_task_entries(home: Path) -> list[TaskCommandEntry]:
     pending_dir = home / "tasks" / "pending_approval"
     entries: list[TaskCommandEntry] = []
 
@@ -233,6 +253,11 @@ def list_recurring_command_entries(home: Path) -> list[TaskCommandEntry]:
 
 
 def list_completed_task_entries(home: Path) -> list[TaskCommandEntry]:
+    with _task_store_guard(home):
+        return _list_completed_task_entries(home)
+
+
+def _list_completed_task_entries(home: Path) -> list[TaskCommandEntry]:
     index_text = (home / "tasks.md").read_text(encoding="utf-8")
     completed_section = _extract_completed_section(index_text)
     entries: list[TaskCommandEntry] = []
@@ -268,11 +293,16 @@ def list_completed_task_entries(home: Path) -> list[TaskCommandEntry]:
 
 
 def show_task_entry(home: Path, task_id: str) -> TaskCommandEntry:
+    with _task_store_guard(home):
+        return _show_task_entry(home, task_id)
+
+
+def _show_task_entry(home: Path, task_id: str) -> TaskCommandEntry:
     for loader in (
-        list_active_task_entries,
-        list_pending_task_entries,
+        _list_active_task_entries,
+        _list_pending_task_entries,
         list_recurring_command_entries,
-        list_completed_task_entries,
+        _list_completed_task_entries,
     ):
         for entry in loader(home):
             if entry.task_id == task_id:
@@ -372,7 +402,7 @@ def add_local_task(
 
 def complete_local_task(*, home: Path, task_id: str, run_date: str | None = None) -> TaskCommandEntry:
     with _task_store_guard(home):
-        active_entry = show_task_entry(home, task_id)
+        active_entry = _show_task_entry(home, task_id)
         if active_entry.status != "active":
             raise ValueError(f"Task is not active: {task_id}")
         completed_on = run_date or date.today().isoformat()
