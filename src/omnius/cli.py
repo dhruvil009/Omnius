@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+from zoneinfo import ZoneInfo
 
 from omnius.config import ConfigError, RepoConfig, load_config
 from omnius.costs import SessionCostRecord, write_session_cost_record
@@ -384,7 +385,7 @@ def run_command(_args: argparse.Namespace) -> int:
         return 1
     runner = get_runner(config.runner.default, planner_dayprep_mode=config.runner.planner_dayprep_mode)
 
-    run_started_at = datetime.now().astimezone()
+    run_started_at = datetime.now(ZoneInfo(config.global_config.timezone))
     run_date = run_started_at.strftime("%Y-%m-%d")
     journal_dir = _allocate_journal_dir(workspace_paths.journal_dir, run_started_at)
     pipeline_id = run_started_at.strftime("pipeline-%Y%m%d-%H%M%S")

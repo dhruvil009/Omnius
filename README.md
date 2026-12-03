@@ -102,6 +102,8 @@ labels = []
 
 `pipeline_cron` is the schedule source of truth. Run `omnius install`, `omnius install-cron`, or `omnius install-launchd` after changing scheduler settings.
 
+`timezone` must name an available IANA time zone, such as `America/Los_Angeles` or `UTC`. It determines pipeline run dates, journal dates, and recurring-task due dates. Scheduler trigger times follow the host scheduler's timezone; changing `timezone` does not convert `pipeline_cron`.
+
 Fresh configs use `planner_dayprep_mode = "placeholder"` so scheduled runs do not unexpectedly spend provider credits on planner and morning-brief compilation. Set it to `"real"` when the configured runner should generate those outputs. Worker tasks still use the default runner or the task-level `--agent` override.
 
 ## Commands
