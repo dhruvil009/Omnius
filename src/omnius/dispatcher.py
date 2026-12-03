@@ -302,6 +302,11 @@ def _dispatch_one_task(
     except ProcessGroupCleanupError as exc:
         worker_cleanup_failed = True
         raise ProcessGroupCleanupError(f"{exc}; worktree retained at {worktree_path}") from exc
+    except (KeyboardInterrupt, SystemExit):
+        # Cancellation can also arrive while a cleanup failure is propagating.
+        # Preserve the worktree whenever shutdown did not return normally.
+        worker_cleanup_failed = True
+        raise
     except (_WorkerTimeout, subprocess.TimeoutExpired):
         task_state = {
             "id": task.task_id,

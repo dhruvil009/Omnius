@@ -23,6 +23,22 @@ def terminate_process_group(
     timeout_seconds: float = 5.0,
 ) -> None:
     """Stop a dedicated session's remaining processes and reap its leader."""
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+    try:
+        _terminate_process_group(process, pgid=pgid, grace_seconds=grace_seconds, timeout_seconds=timeout_seconds)
+    finally:
+        # Deliver pending cancellation only after cleanup has completed or failed
+        # conservatively. A second stop signal must not interrupt child reaping.
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+
+
+def _terminate_process_group(
+    process: subprocess.Popen[str],
+    *,
+    pgid: int,
+    grace_seconds: float,
+    timeout_seconds: float,
+) -> None:
     if pgid != process.pid or pgid <= 0 or pgid == os.getpgrp():
         raise ProcessGroupCleanupError(f"Refusing to terminate non-worker process group {pgid}")
     deadline = monotonic() + timeout_seconds
