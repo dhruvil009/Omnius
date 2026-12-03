@@ -19,9 +19,102 @@ from omnius.runners import (
     load_worker_result_schema_text,
 )
 from omnius.runners.base import UsageStats, normalize_runner_text_output, parse_usage_stats, run_runner_text_command, usage_stats_to_dict
+from omnius.processes import ProcessGroupCleanupError, terminate_process_group
 
 
 class RunnerCommandTests(unittest.TestCase):
+    def test_group_cleanup_ignores_only_zombie_members_on_linux(self) -> None:
+        for state in ("Z", "R"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                process = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+                process.wait(timeout=5)
+                proc_root = Path(tmp)
+                member = proc_root / str(process.pid + 1)
+                member.mkdir()
+                (member / "stat").write_text(f"{member.name} (child with ) spaces) {state} 1 {process.pid} 0\n")
+                with patch("sys.platform", "linux"), patch(
+                    "omnius.processes._PROC_ROOT", proc_root, create=True,
+                ), patch("omnius.processes.os.killpg", return_value=None):
+                    if state == "Z":
+                        terminate_process_group(process, pgid=process.pid, grace_seconds=0.01, timeout_seconds=0.03)
+                    else:
+                        with self.assertRaises(ProcessGroupCleanupError):
+                            terminate_process_group(process, pgid=process.pid, grace_seconds=0.01, timeout_seconds=0.03)
+                self.assertEqual(process.returncode, 0)
+
+    def test_group_cleanup_reaps_parent_when_group_signaling_is_denied(self) -> None:
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+        try:
+            with patch("omnius.processes.os.killpg", side_effect=PermissionError("denied")):
+                with self.assertRaises(ProcessGroupCleanupError):
+                    terminate_process_group(process, pgid=process.pid, timeout_seconds=0.2)
+            self.assertIsNotNone(process.poll(), "cleanup failure left the provider parent alive")
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+
+    def test_group_cleanup_does_not_signal_a_reused_leader_pid(self) -> None:
+        process = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+        process.wait(timeout=5)
+        with patch("omnius.processes.os.getpgid", return_value=process.pid), patch(
+            "omnius.processes.os.killpg", side_effect=AssertionError("signaled a recycled group"),
+        ):
+            terminate_process_group(process, pgid=process.pid)
+        self.assertEqual(process.returncode, 0)
+
+    def test_group_cleanup_deadline_bounds_a_group_that_does_not_disappear(self) -> None:
+        process = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+        process.wait(timeout=5)
+        started = time.monotonic()
+        with patch("omnius.processes.os.killpg", return_value=None):
+            with self.assertRaisesRegex(ProcessGroupCleanupError, "deadline"):
+                terminate_process_group(process, pgid=process.pid, grace_seconds=0.01, timeout_seconds=0.03)
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(process.returncode, 0)
+
+    def test_text_command_stops_descendants_on_normal_and_nonzero_exit(self) -> None:
+        program = """import os, signal, sys, time
+from pathlib import Path
+ready_read, ready_write = os.pipe()
+if os.fork() == 0:
+    os.close(ready_read)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with open(os.devnull, 'w') as sink:
+        os.dup2(sink.fileno(), 1)
+        os.dup2(sink.fileno(), 2)
+    Path(sys.argv[1]).write_text(str(os.getpid()))
+    os.write(ready_write, b'ready')
+    os.close(ready_write)
+    time.sleep(30)
+    os._exit(0)
+os.close(ready_write)
+os.read(ready_read, 5)
+os.close(ready_read)
+print('provider text', flush=True)
+if int(sys.argv[2]):
+    print('parent error', file=sys.stderr, flush=True)
+raise SystemExit(int(sys.argv[2]))
+"""
+        for exit_code in (0, 2):
+            with self.subTest(exit_code=exit_code), tempfile.TemporaryDirectory() as tmp:
+                child_pid_path = Path(tmp) / "child.pid"
+                command = [sys.executable, "-c", program, str(child_pid_path), str(exit_code)]
+                try:
+                    if exit_code:
+                        with self.assertRaisesRegex(RuntimeError, r"failed \(2\): parent error"):
+                            run_runner_text_command(command, timeout_seconds=5)
+                    else:
+                        self.assertEqual(run_runner_text_command(command, timeout_seconds=5), ("provider text\n", 0))
+                    child_pid = self._wait_for_child_pid(child_pid_path)
+                    self.assertFalse(self._process_is_running(child_pid), "provider child survived completed command")
+                finally:
+                    if child_pid_path.exists():
+                        try:
+                            os.kill(int(child_pid_path.read_text()), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+
     def test_text_command_reaps_provider_group_on_timeout_or_interruption(self) -> None:
         program = """import subprocess, sys, time
 child_program = '''import os, signal, sys, time

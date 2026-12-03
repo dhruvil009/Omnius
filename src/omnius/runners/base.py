@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import shutil
-import signal
 import subprocess
-import time
 from pathlib import Path
 from dataclasses import dataclass
 from abc import ABC, abstractmethod
+
+from omnius.processes import terminate_process_group
 
 
 @dataclass(frozen=True)
@@ -214,33 +213,20 @@ def run_runner_text_command(command: list[str], *, timeout_seconds: float = 600.
         text=True,
         start_new_session=True,
     )
+    pgid = process.pid
     try:
         stdout, stderr = process.communicate(timeout=timeout_seconds)
-    except BaseException:
-        _terminate_text_process_group(process)
-        raise
     finally:
-        for stream in (process.stdout, process.stderr):
-            if stream is not None:
-                stream.close()
+        try:
+            terminate_process_group(process, pgid=pgid)
+        finally:
+            for stream in (process.stdout, process.stderr):
+                if stream is not None:
+                    stream.close()
     if process.returncode != 0:
         detail = stderr.strip() or stdout.strip() or f"exit code {process.returncode}"
         raise RuntimeError(f"Runner command failed ({process.returncode}): {detail}")
     return stdout, process.returncode
-
-
-def _terminate_text_process_group(process: subprocess.Popen[str]) -> None:
-    # The provider may have exited while a child still holds its output pipes.
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except (PermissionError, ProcessLookupError):
-        process.terminate()
-    time.sleep(0.1)
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (PermissionError, ProcessLookupError):
-        process.kill()
-    process.wait(timeout=5)
 
 
 def normalize_runner_text_output(output: str, *, preferred_keys: tuple[str, ...] = ("text", "message", "content")) -> str:

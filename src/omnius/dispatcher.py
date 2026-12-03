@@ -5,7 +5,6 @@ from datetime import date
 import json
 import os
 from pathlib import Path
-import signal
 import subprocess
 import tempfile
 import time
@@ -15,6 +14,7 @@ from urllib.parse import urlsplit
 
 from omnius.config import OmniusConfig, RepoConfig, SUPPORTED_RUNNERS
 from omnius.costs import SessionCostRecord, update_aggregate_cost_ledger, write_session_cost_record
+from omnius.processes import ProcessGroupCleanupError, terminate_process_group
 from omnius.recurring import record_recurring_task_result
 from omnius.runners import get_runner
 from omnius.runners.base import RunnerAdapter, UsageStats, WorkerRequest, parse_usage_stats
@@ -237,6 +237,7 @@ def _dispatch_one_task(
     stdout_path = journal_dir / f"{task.task_id}_stdout.json"
     stderr_path = journal_dir / f"{task.task_id}_stderr.log"
     task_state: dict[str, object] = {}
+    worker_cleanup_failed = False
 
     try:
         _prepare_worktree(repo_path=repo_path, base_branch=repo.branch, branch=branch, worktree_path=worktree_path, deadline=deadline)
@@ -290,6 +291,9 @@ def _dispatch_one_task(
             initial_commit=initial_commit,
         )
         ended_at_wall_clock = _now_iso()
+    except ProcessGroupCleanupError as exc:
+        worker_cleanup_failed = True
+        raise ProcessGroupCleanupError(f"{exc}; worktree retained at {worktree_path}") from exc
     except (_WorkerTimeout, subprocess.TimeoutExpired):
         task_state = {
             "id": task.task_id,
@@ -312,11 +316,12 @@ def _dispatch_one_task(
         }
         ended_at_wall_clock = _now_iso()
     finally:
-        try:
-            _cleanup_worktree(repo_path=repo_path, worktree_path=worktree_path)
-        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            task_state["worktree_path"] = str(worktree_path)
-            task_state["cleanup_error"] = f"Worktree retained for review at {worktree_path}: {exc}"
+        if not worker_cleanup_failed:
+            try:
+                _cleanup_worktree(repo_path=repo_path, worktree_path=worktree_path)
+            except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                task_state["worktree_path"] = str(worktree_path)
+                task_state["cleanup_error"] = f"Worktree retained for review at {worktree_path}: {exc}"
 
     duration_seconds = time.monotonic() - started_at
     task_state["agent"] = agent
@@ -545,51 +550,22 @@ def _run_worker_process(
                 text=True,
                 start_new_session=True,
             )
+            worker_pgid = process.pid
             try:
                 if worker_observer is not None:
-                    worker_observer(process.pid, _process_group_id(process.pid))
+                    worker_observer(process.pid, worker_pgid)
                 timeout_seconds = request.max_time_minutes * 60
                 try:
                     process.wait(timeout=timeout_seconds)
                 except subprocess.TimeoutExpired as exc:
                     raise _WorkerTimeout from exc
                 return process.returncode
-            except BaseException:
-                # Includes cancellation and failures in runtime bookkeeping. The
-                # worktree and runtime lock must outlive every worker process.
-                _terminate_process_group(process)
-                process.wait(timeout=5)
-                raise
             finally:
-                if worker_observer is not None and process.poll() is not None:
+                # A successful leader can leave children behind. Stop the whole
+                # group before clearing metadata or allowing worktree cleanup.
+                terminate_process_group(process, pgid=worker_pgid)
+                if worker_observer is not None:
                     worker_observer(None, None)
-
-
-def _process_group_id(pid: int) -> int | None:
-    try:
-        return os.getpgid(pid)
-    except ProcessLookupError:
-        return None
-
-
-def _terminate_process_group(process: subprocess.Popen[str]) -> None:
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-        time.sleep(0.1)
-        os.killpg(process.pid, signal.SIGKILL)
-        return
-    except (PermissionError, ProcessLookupError):
-        pass
-
-    try:
-        process.terminate()
-    except ProcessLookupError:
-        return
-    time.sleep(0.1)
-    try:
-        process.kill()
-    except ProcessLookupError:
-        return
 
 
 def _classify_worker_result(

@@ -13,6 +13,7 @@ from unittest.mock import patch
 from omnius.config import CapabilityConfig, GlobalConfig, OmniusConfig, RepoConfig, RunnerSelection
 from omnius.dispatcher import DispatchTask, _prepare_worktree, _render_worker_prompt, _run_worker_process, dispatch_manifest, initialize_dispatch_log
 from omnius.runners.base import DayPrepInvocation, PlannerInvocation, RunnerAdapter, RunnerCapability, RunnerHealth, WorkerRequest
+from omnius.processes import ProcessGroupCleanupError
 from omnius.status import build_status_payload
 
 
@@ -44,6 +45,90 @@ class FakeRunner(RunnerAdapter):
 
 
 class DispatchExecutionTests(unittest.TestCase):
+    def test_unconfirmed_worker_shutdown_retains_worktree_and_runtime_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = self._create_repo_with_origin(root)
+            home = self._create_workspace_home(root)
+            self._write_local_task(home)
+            journal = home / "journal" / "2026-05-05" / "2100"
+            journal.mkdir(parents=True)
+            log = journal / "dispatch_log.json"
+            initialize_dispatch_log(log, pipeline_id="test", runner_name="fake", repo_slug="example", branch="main")
+            runner = FakeRunner(self._write_worker_script(root / "worker.sh", self._commit_success_body()))
+            observed = []
+
+            with patch("omnius.dispatcher.terminate_process_group", side_effect=ProcessGroupCleanupError("shutdown unconfirmed")):
+                with self.assertRaisesRegex(ProcessGroupCleanupError, "worktree retained"):
+                    dispatch_manifest(
+                        manifest=self._manifest(tasks=[self._local_manifest_task()]), runner=runner,
+                        config=self._config(repo), workspace_home=home, journal_dir=journal, dispatch_log_path=log,
+                        worker_observer=lambda pid, pgid: observed.append((pid, pgid)),
+                    )
+
+            worktree = repo / ".omnius" / "worktrees" / "2026-05-05" / "O00001"
+            self.assertTrue((worktree / "omnius_artifact.txt").exists())
+            self.assertEqual(len(observed), 1)
+            self.assertIsNotNone(observed[0][0])
+
+    def test_worker_exit_stops_descendants_before_clearing_runtime_metadata(self) -> None:
+        for exit_code in (0, 2):
+            with self.subTest(exit_code=exit_code), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                child_pid_path = root / "child.pid"
+                script = root / "forking-worker.py"
+                script.write_text(
+                    f"#!{sys.executable}\n"
+                    "import os, signal, time\n"
+                    "from pathlib import Path\n"
+                    "ready_read, ready_write = os.pipe()\n"
+                    "if os.fork() == 0:\n"
+                    "    os.close(ready_read)\n"
+                    "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                    f"    Path({str(child_pid_path)!r}).write_text(str(os.getpid()))\n"
+                    "    os.write(ready_write, b'ready')\n"
+                    "    os.close(ready_write)\n"
+                    "    time.sleep(30)\n"
+                    "    os._exit(0)\n"
+                    "os.close(ready_write)\n"
+                    "os.read(ready_read, 5)\n"
+                    "os.close(ready_read)\n"
+                    f"raise SystemExit({exit_code})\n",
+                    encoding="utf-8",
+                )
+                script.chmod(0o755)
+                request = WorkerRequest("O00001", "prompt", root / "prompt", root, root, "branch", "main", 1)
+                leader_pids: list[int] = []
+                child_running_at_clear: list[bool] = []
+
+                def observe(pid, pgid):
+                    if pid is not None:
+                        leader_pids.append(pid)
+                        self.assertEqual(pgid, pid)
+                    else:
+                        child_pid = int(child_pid_path.read_text())
+                        probe = subprocess.run(
+                            ["ps", "-p", str(child_pid), "-o", "stat="],
+                            capture_output=True, text=True, check=False,
+                        )
+                        child_running_at_clear.append(probe.returncode == 0 and not probe.stdout.strip().startswith("Z"))
+
+                try:
+                    returncode = _run_worker_process(
+                        runner=FakeRunner(script), request=request, stdout_path=root / "stdout",
+                        stderr_path=root / "stderr", worker_observer=observe,
+                    )
+                    self.assertEqual(returncode, exit_code)
+                    self.assertEqual(child_running_at_clear, [False], "worker child survived metadata clear")
+                    with self.assertRaises(ChildProcessError):
+                        os.waitpid(leader_pids[0], os.WNOHANG)
+                finally:
+                    if child_pid_path.exists():
+                        try:
+                            os.kill(int(child_pid_path.read_text()), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+
     def _timed_worker(self, now, durations):
         elapsed = iter(durations)
 
