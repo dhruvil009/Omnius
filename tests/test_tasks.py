@@ -1,7 +1,9 @@
+import multiprocessing
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from omnius.tasks import (
     RecurringTaskEntry,
@@ -19,6 +21,19 @@ from omnius.tasks import (
     show_task_entry,
 )
 from omnius.workspace import bootstrap_workspace
+
+
+def _run_concurrent_task_updates(home: Path, start, results, operations: list[tuple[str, str]]) -> None:
+    try:
+        start.wait(timeout=10)
+        for operation, value in operations:
+            if operation == "add":
+                add_local_task(home=home, title=value, repo_slug="example", body=value)
+            else:
+                complete_local_task(home=home, task_id=value, run_date="2026-12-02")
+        results.put(None)
+    except Exception as exc:
+        results.put(f"{type(exc).__name__}: {exc}")
 
 
 class TaskParsingTests(unittest.TestCase):
@@ -490,6 +505,89 @@ class RecurringTaskParsingTests(unittest.TestCase):
 
 
 class TaskCommandHelperTests(unittest.TestCase):
+    def test_concurrent_add_and_complete_preserve_every_task(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".omnius"
+            bootstrap_workspace(home)
+            old_tasks = [
+                add_local_task(home=home, title=f"Old task {number}", repo_slug="example", body="Old body")
+                for number in range(8)
+            ]
+            operations = [
+                [("add", f"New task A{number}") for number in range(8)],
+                [("add", f"New task B{number}") for number in range(8)],
+                [("complete", entry.task_id) for entry in old_tasks[:4]],
+                [("complete", entry.task_id) for entry in old_tasks[4:]],
+            ]
+            context = multiprocessing.get_context("spawn")
+            start = context.Barrier(len(operations))
+            results = context.Queue()
+            processes = [
+                context.Process(target=_run_concurrent_task_updates, args=(home, start, results, updates))
+                for updates in operations
+            ]
+            try:
+                for process in processes:
+                    process.start()
+                for process in processes:
+                    process.join(timeout=20)
+                self.assertTrue(all(not process.is_alive() for process in processes), "Task commands did not finish")
+                self.assertEqual([process.exitcode for process in processes], [0, 0, 0, 0])
+                self.assertEqual([results.get(timeout=5) for _ in processes], [None, None, None, None])
+            finally:
+                for process in processes:
+                    if process.is_alive():
+                        process.terminate()
+                        process.join(timeout=5)
+                results.close()
+                results.join_thread()
+
+            active = list_active_task_entries(home)
+            completed = list_completed_task_entries(home)
+            expected_titles = {f"New task {prefix}{number}" for prefix in ("A", "B") for number in range(8)}
+            self.assertEqual({entry.title for entry in active}, expected_titles)
+            self.assertEqual(len({entry.task_id for entry in active}), 16)
+            self.assertEqual({entry.task_id for entry in completed}, {entry.task_id for entry in old_tasks})
+            self.assertEqual(len(list((home / "tasks").glob("O*.md"))), 16)
+            self.assertEqual(len(list((home / "tasks" / "completed").glob("O*.md"))), 8)
+
+    def test_add_local_task_rolls_back_when_the_index_is_invalid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".omnius"
+            bootstrap_workspace(home)
+            (home / "tasks.md").write_text("Invalid index")
+
+            with self.assertRaises(ValueError):
+                add_local_task(home=home, title="New task", repo_slug="example", body="Body")
+
+            self.assertEqual(list((home / "tasks").glob("O*.md")), [])
+            self.assertEqual((home / "tasks.md").read_text(), "Invalid index")
+
+    def test_task_mutations_roll_back_when_the_index_cannot_be_published(self) -> None:
+        for operation in ("add", "complete", "pending"):
+            with self.subTest(operation=operation):
+                with tempfile.TemporaryDirectory() as tmp:
+                    home = Path(tmp) / ".omnius"
+                    bootstrap_workspace(home)
+                    entry = add_local_task(home=home, title="Current task", repo_slug="example", body="Current body")
+                    original_index = (home / "tasks.md").read_bytes()
+                    original_body = entry.path.read_bytes()
+
+                    with patch("omnius.tasks.os.replace", side_effect=OSError("Index publication failed")):
+                        with self.assertRaisesRegex(OSError, "Index publication failed"):
+                            if operation == "add":
+                                add_local_task(home=home, title="New task", repo_slug="example", body="New body")
+                            elif operation == "complete":
+                                complete_local_task(home=home, task_id=entry.task_id)
+                            else:
+                                move_local_task_to_pending_approval(home=home, task_id=entry.task_id, filename=entry.filename)
+
+                    self.assertEqual((home / "tasks.md").read_bytes(), original_index)
+                    self.assertEqual(entry.path.read_bytes(), original_body)
+                    self.assertEqual(list((home / "tasks").glob("O*.md")), [entry.path])
+                    self.assertEqual(list((home / "tasks" / "completed").iterdir()), [])
+                    self.assertEqual(list((home / "tasks" / "pending_approval").iterdir()), [])
+
     def test_task_relocation_does_not_overwrite_an_existing_destination(self) -> None:
         for subdirectory in ("completed", "pending_approval"):
             with self.subTest(subdirectory=subdirectory):

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
+import fcntl
 import os
 from pathlib import Path
 import re
+import tempfile
+from typing import Iterator
 
 from omnius.config import SUPPORTED_RUNNERS
 
@@ -67,6 +71,32 @@ class TaskCommandEntry:
             "body": self.body,
             "metadata": dict(self.metadata),
         }
+
+
+@contextmanager
+def _task_store_guard(home: Path) -> Iterator[None]:
+    state_dir = home / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    # Keep this inode in place so every command locks the same file.
+    with (state_dir / ".tasks.lock").open("a") as guard:
+        fcntl.flock(guard.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(guard.fileno(), fcntl.LOCK_UN)
+
+
+def _write_index_atomic(path: Path, text: str) -> None:
+    descriptor, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temporary_path = Path(temp_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
 
 
 def _task_path(home: Path, filename: str, *, subdirectory: str | None = None) -> Path:
@@ -295,12 +325,6 @@ def add_local_task(
         raise ValueError("Task max_time_minutes must be positive")
     normalized_agent = _parse_agent(agent, task_id="new task")
 
-    task_id = allocate_next_local_task_id(home)
-    filename = f"{task_id}_{_slugify_title(title)}.md"
-    path = _task_path(home, filename)
-    if path.exists():
-        raise FileExistsError(path)
-
     metadata: dict[str, object] = {
         "title": title,
         "repo": repo_slug,
@@ -319,44 +343,54 @@ def add_local_task(
         max_time_minutes=max_time_minutes,
         body=body,
     )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(task_body, encoding="utf-8")
-    _append_active_index_line(
-        home=home,
-        line=f"- {task_id}: {title} [file: {filename}]",
-    )
+    with _task_store_guard(home):
+        task_id = allocate_next_local_task_id(home)
+        filename = f"{task_id}_{_slugify_title(title)}.md"
+        path = _task_path(home, filename)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        created = False
+        try:
+            with path.open("x", encoding="utf-8") as handle:
+                created = True
+                handle.write(task_body)
+            _append_active_index_line(home=home, line=f"- {task_id}: {title} [file: {filename}]")
+        except BaseException:
+            if created:
+                path.unlink()
+            raise
 
-    return TaskCommandEntry(
-        task_id=task_id,
-        title=title,
-        filename=filename,
-        path=path,
-        status="active",
-        body=task_body,
-        metadata=metadata,
-    )
+        return TaskCommandEntry(
+            task_id=task_id,
+            title=title,
+            filename=filename,
+            path=path,
+            status="active",
+            body=task_body,
+            metadata=metadata,
+        )
 
 
 def complete_local_task(*, home: Path, task_id: str, run_date: str | None = None) -> TaskCommandEntry:
-    active_entry = show_task_entry(home, task_id)
-    if active_entry.status != "active":
-        raise ValueError(f"Task is not active: {task_id}")
-    completed_on = run_date or date.today().isoformat()
-    archive_local_task_success(
-        home=home,
-        task_id=active_entry.task_id,
-        filename=active_entry.filename,
-        run_date=completed_on,
-    )
-    return TaskCommandEntry(
-        task_id=active_entry.task_id,
-        title=active_entry.title,
-        filename=active_entry.filename,
-        path=home / "tasks" / "completed" / active_entry.filename,
-        status="completed",
-        body=active_entry.body,
-        metadata={**active_entry.metadata, "completed_on": completed_on},
-    )
+    with _task_store_guard(home):
+        active_entry = show_task_entry(home, task_id)
+        if active_entry.status != "active":
+            raise ValueError(f"Task is not active: {task_id}")
+        completed_on = run_date or date.today().isoformat()
+        _archive_local_task_success(
+            home=home,
+            task_id=active_entry.task_id,
+            filename=active_entry.filename,
+            run_date=completed_on,
+        )
+        return TaskCommandEntry(
+            task_id=active_entry.task_id,
+            title=active_entry.title,
+            filename=active_entry.filename,
+            path=home / "tasks" / "completed" / active_entry.filename,
+            status="completed",
+            body=active_entry.body,
+            metadata={**active_entry.metadata, "completed_on": completed_on},
+        )
 
 
 def load_recurring_task_entries(home: Path) -> list[RecurringTaskEntry]:
@@ -432,6 +466,11 @@ def archive_local_task_success(
     filename: str,
     run_date: str,
 ) -> None:
+    with _task_store_guard(home):
+        _archive_local_task_success(home=home, task_id=task_id, filename=filename, run_date=run_date)
+
+
+def _archive_local_task_success(*, home: Path, task_id: str, filename: str, run_date: str) -> None:
     archived_completed_line = _build_completed_line(task_id=task_id, filename=filename, run_date=run_date, home=home)
     _relocate_local_task(
         home=home,
@@ -448,13 +487,14 @@ def move_local_task_to_pending_approval(
     task_id: str,
     filename: str,
 ) -> None:
-    _relocate_local_task(
-        home=home,
-        task_id=task_id,
-        filename=filename,
-        destination_subdirectory="pending_approval",
-        completed_line=None,
-    )
+    with _task_store_guard(home):
+        _relocate_local_task(
+            home=home,
+            task_id=task_id,
+            filename=filename,
+            destination_subdirectory="pending_approval",
+            completed_line=None,
+        )
 
 
 def _build_completed_line(*, task_id: str, filename: str, run_date: str, home: Path) -> str:
@@ -532,7 +572,12 @@ def _relocate_local_task(
         f"## Completed\n"
         f"{completed_body}\n"
     )
-    index_path.write_text(new_index_text, encoding="utf-8")
+    try:
+        _write_index_atomic(index_path, new_index_text)
+    except BaseException:
+        os.link(destination_path, source_path)
+        destination_path.unlink()
+        raise
 
 
 def _matches_task_index_line(line: str, *, task_id: str, filename: str) -> bool:
@@ -570,7 +615,7 @@ def _append_active_index_line(*, home: Path, line: str) -> None:
     )
     if completed_body:
         new_index_text = f"{new_index_text}{completed_body}\n"
-    index_path.write_text(new_index_text, encoding="utf-8")
+    _write_index_atomic(index_path, new_index_text)
 
 
 def _task_id_from_filename(filename: str) -> str:
