@@ -231,6 +231,20 @@ class ConfigTests(unittest.TestCase):
                     with self.assertRaisesRegex(ConfigError, r"^Invalid config structure in "):
                         load_config(path)
 
+    def test_load_config_rejects_duplicate_repo_slugs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "omnius.toml"
+            path.write_text(
+                self._valid_config_text()
+                + "\n[[repos]]\nslug = 'example'\npath = '/tmp/first'\n"
+                "branch = 'main'\nrole = 'primary'\nlabels = []\n"
+                "[[repos]]\nslug = 'example'\npath = '/tmp/second'\n"
+                "branch = 'main'\nrole = 'primary'\nlabels = []\n"
+            )
+
+            with self.assertRaisesRegex(ConfigError, "Duplicate repo slug: example"):
+                load_config(path)
+
     def test_load_config_wraps_missing_file_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

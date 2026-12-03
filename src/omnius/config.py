@@ -117,6 +117,7 @@ def _validate_config_types(
 def _validate_config_values(
     global_config: GlobalConfig,
     capabilities: CapabilityConfig,
+    repos: list[RepoConfig],
     *,
     planner_dayprep_mode: str,
 ) -> None:
@@ -145,6 +146,12 @@ def _validate_config_values(
             f"must be one of {', '.join(sorted(PLANNER_DAYPREP_MODES))}"
         )
 
+    repo_slugs: set[str] = set()
+    for repo in repos:
+        if repo.slug in repo_slugs:
+            raise ConfigError(f"Duplicate repo slug: {repo.slug}")
+        repo_slugs.add(repo.slug)
+
 
 def load_config(path: Path) -> OmniusConfig:
     try:
@@ -166,7 +173,7 @@ def load_config(path: Path) -> OmniusConfig:
     except (KeyError, TypeError) as exc:
         raise ConfigError(f"Invalid config structure in {path}") from exc
 
-    _validate_config_values(global_config, capabilities, planner_dayprep_mode=planner_dayprep_mode)
+    _validate_config_values(global_config, capabilities, repos, planner_dayprep_mode=planner_dayprep_mode)
 
     if runner_default not in SUPPORTED_RUNNERS:
         raise ConfigError(f"Unsupported runner: {runner_default}")
