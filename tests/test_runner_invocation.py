@@ -1,4 +1,5 @@
 import contextlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -7,9 +8,24 @@ import unittest
 from unittest.mock import patch
 
 from omnius.runners.codex import CodexRunner
+from omnius.runners.claude import ClaudeRunner
 
 
 class RunnerInvocationTests(unittest.TestCase):
+    def test_claude_permission_denials_include_actionable_setup_guidance(self) -> None:
+        for status, field in (("BLOCKED", "reason"), ("FAILURE", "error"), ("PARTIAL", "notes")):
+            with self.subTest(status=status):
+                output = json.dumps({
+                    "type": "result", "subtype": "success", "is_error": False,
+                    "structured_output": {"status": status, field: "Could not finish"},
+                    "permission_denials": [{"tool_name": "Edit", "tool_input": {"file_path": "sample.py"}}],
+                })
+                result = ClaudeRunner().normalize_worker_output(output)
+                self.assertEqual(result["status"], status)
+                self.assertIn("Could not finish", result[field])
+                self.assertIn("Edit", result[field])
+                self.assertIn("/permissions", result[field])
+
     def test_codex_text_calls_work_from_a_nonrepository_scheduler_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

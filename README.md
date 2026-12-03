@@ -145,6 +145,8 @@ omnius task pending
 omnius task recurring
 ```
 
+Before scheduling Claude workers, configure the repository's allowed edits, test commands, and Git commands through Claude's `/permissions`. Omnius uses `dontAsk`, which denies actions needing approval; it does not grant additional tool permissions. A fresh Claude profile therefore needs this setup before unattended implementation tasks can finish. Claude's [permission documentation](https://code.claude.com/docs/en/permissions) explains repository rules and worktree behavior. Permission denials appear with setup guidance in task results.
+
 Runtime controls:
 
 ```bash

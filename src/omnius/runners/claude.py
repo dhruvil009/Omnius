@@ -34,7 +34,10 @@ class ClaudeRunner(RunnerAdapter):
         probe = self.version_probe()
         if not probe.available:
             return RunnerHealth(ok=False, summary=probe.detail)
-        return RunnerHealth(ok=True, summary=f"claude runner available: {probe.version}")
+        return RunnerHealth(
+            ok=True,
+            summary=f"claude runner available: {probe.version}. Preapprove required worker tools via Claude /permissions.",
+        )
 
     def discover_capabilities(self) -> dict[str, RunnerCapability]:
         probe = self.version_probe()
@@ -158,6 +161,19 @@ class ClaudeRunner(RunnerAdapter):
             result = dict(structured_output)
         if normalized_usage is not None:
             result["usage"] = normalized_usage
+        denials = payload.get("permission_denials")
+        if isinstance(denials, list) and denials and result.get("status") != "SUCCESS":
+            tools = sorted({
+                denial["tool_name"] for denial in denials
+                if isinstance(denial, dict) and isinstance(denial.get("tool_name"), str)
+            })
+            field = {"BLOCKED": "reason", "PARTIAL": "notes"}.get(result.get("status"), "error")
+            detail = result.get(field) or "Worker could not finish"
+            result[field] = (
+                f"{detail}. Claude denied tools: {', '.join(tools) or 'required tools'}. "
+                "Use Claude /permissions in this repository to preapprove the required edits and commands "
+                "before rerunning; unattended Omnius workers use dontAsk mode."
+            )
         return result
 
     def _executable(self) -> str:
