@@ -245,6 +245,20 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(ConfigError, "Duplicate repo slug: example"):
                 load_config(path)
 
+    def test_load_config_rejects_unusable_repo_slugs(self) -> None:
+        for slug in ("", " ", " example", "example ", "example\\nother"):
+            with self.subTest(slug=slug):
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "omnius.toml"
+                    path.write_text(
+                        self._valid_config_text()
+                        + f'\n[[repos]]\nslug = "{slug}"\npath = "/tmp/example"\n'
+                        'branch = "main"\nrole = "primary"\nlabels = []\n'
+                    )
+
+                    with self.assertRaisesRegex(ConfigError, "repos.slug"):
+                        load_config(path)
+
     def test_load_config_wraps_missing_file_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
