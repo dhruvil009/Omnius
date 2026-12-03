@@ -8,12 +8,45 @@ from omnius.logs import (
     collect_error_summary,
     collect_worker_logs,
     load_latest_dispatch_log,
+    render_error_summary,
     summarize_logs,
 )
 from omnius.workspace import bootstrap_workspace
 
 
 class LogsTests(unittest.TestCase):
+    def test_error_summary_surfaces_cleanup_failures_without_losing_task_errors(self) -> None:
+        for status, task_error in (("SUCCESS", None), ("FAILURE", "worker crashed")):
+            with self.subTest(status=status):
+                with TemporaryDirectory() as tmp:
+                    home = Path(tmp) / ".omnius"
+                    journal_dir = home / "journal" / "2026-05-07" / "210000"
+                    journal_dir.mkdir(parents=True)
+                    worktree_path = str(Path(tmp) / "retained-worktree")
+                    cleanup_error = f"Worktree retained for review at {worktree_path}: contains modified files"
+                    self._write_dispatch(
+                        journal_dir,
+                        tasks={
+                            "O00001": {"id": "O00001", "title": "Done", "status": "SUCCESS"},
+                            "O00002": {
+                                "id": "O00002", "title": "Retained worktree", "status": status,
+                                "summary": "Worker result", "error": task_error,
+                                "cleanup_error": cleanup_error, "worktree_path": worktree_path,
+                            },
+                        },
+                    )
+
+                    result = collect_error_summary(home)
+                    rendered = render_error_summary(result)
+
+                    self.assertEqual(result["count"], 1)
+                    self.assertEqual(result["tasks"][0]["id"], "O00002")
+                    self.assertEqual(result["tasks"][0].get("cleanup_error"), cleanup_error)
+                    self.assertEqual(result["tasks"][0].get("worktree_path"), worktree_path)
+                    self.assertIn(cleanup_error, rendered)
+                    if task_error:
+                        self.assertIn(task_error, rendered)
+
     def test_logs_ignore_newer_directories_without_dispatch_logs(self) -> None:
         with TemporaryDirectory() as tmp:
             home = Path(tmp) / ".omnius"

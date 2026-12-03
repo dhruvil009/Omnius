@@ -214,6 +214,9 @@ def render_error_summary(payload: dict[str, object]) -> str:
                 if isinstance(task, dict):
                     detail = f": {task.get('detail')}" if task.get("detail") else ""
                     lines.append(f"- {task.get('id')} {task.get('title')} [{task.get('status')}]{detail}")
+                    cleanup_error = task.get("cleanup_error")
+                    if cleanup_error and cleanup_error != task.get("detail"):
+                        lines.append(f"  Cleanup: {cleanup_error}")
         else:
             lines.append("Task attention: none")
     lines.append("Scheduler logs:")
@@ -284,19 +287,21 @@ def _attention_tasks(dispatch_log: dict[str, object]) -> list[dict[str, object]]
         if not isinstance(task, dict):
             continue
         status = task.get("status")
-        if status not in ATTENTION_STATUSES and not task.get("error"):
+        if status not in ATTENTION_STATUSES and not task.get("error") and not task.get("cleanup_error"):
             continue
-        detail = task.get("error") or task.get("reason") or task.get("notes") or task.get("summary")
-        rows.append(
-            {
-                "id": task.get("id") or task_id,
-                "title": task.get("title"),
-                "status": status,
-                "detail": detail,
-                "agent": task.get("agent"),
-                "branch": task.get("branch"),
-            }
-        )
+        detail = task.get("error") or task.get("reason") or task.get("cleanup_error") or task.get("notes") or task.get("summary")
+        row = {
+            "id": task.get("id") or task_id,
+            "title": task.get("title"),
+            "status": status,
+            "detail": detail,
+            "agent": task.get("agent"),
+            "branch": task.get("branch"),
+        }
+        for key in ("cleanup_error", "worktree_path"):
+            if task.get(key) is not None:
+                row[key] = task[key]
+        rows.append(row)
     return rows
 
 
