@@ -8,6 +8,7 @@ from omnius.tasks import (
     add_local_task,
     archive_local_task_success,
     complete_local_task,
+    list_active_task_entries,
     list_completed_task_entries,
     list_pending_task_entries,
     list_recurring_command_entries,
@@ -423,6 +424,26 @@ class RecurringTaskParsingTests(unittest.TestCase):
 
 
 class TaskCommandHelperTests(unittest.TestCase):
+    def test_task_titles_with_section_names_survive_add_list_and_complete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".omnius"
+            bootstrap_workspace(home)
+            first = add_local_task(
+                home=home,
+                title="Fix ## Completed and ## Active headings",
+                repo_slug="example",
+                body="First task",
+            )
+            second = add_local_task(home=home, title="Follow up", repo_slug="example", body="Second task")
+
+            self.assertEqual([entry.task_id for entry in list_active_task_entries(home)], [first.task_id, second.task_id])
+            complete_local_task(home=home, task_id=first.task_id, run_date="2026-12-02")
+
+            self.assertEqual([entry.task_id for entry in list_active_task_entries(home)], [second.task_id])
+            completed = list_completed_task_entries(home)
+            self.assertEqual([entry.title for entry in completed], ["Fix ## Completed and ## Active headings"])
+            self.assertEqual(completed[0].metadata["completed_on"], "2026-12-02")
+
     def test_add_local_task_allocates_next_id_and_writes_frontmatter_and_index(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / ".omnius"
@@ -480,6 +501,10 @@ class TaskCommandHelperTests(unittest.TestCase):
                 {"title": "Bad\tTitle", "repo_slug": "omnius"},
                 {"title": "Valid title", "repo_slug": "omnius\nrepo"},
                 {"title": "Valid title", "repo_slug": "omnius\x1frepo"},
+                {"title": "Bad\u0085Title", "repo_slug": "omnius"},
+                {"title": "Bad\u2028Title", "repo_slug": "omnius"},
+                {"title": "Bad\u2029Title", "repo_slug": "omnius"},
+                {"title": "Valid title", "repo_slug": "omnius\u2028repo"},
             )
 
             for invalid_case in invalid_cases:

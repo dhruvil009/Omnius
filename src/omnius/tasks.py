@@ -384,10 +384,17 @@ def render_local_tasks_section(entries: list[LocalTaskEntry]) -> str:
     )
 
 
+def _split_index_section(index_text: str, heading: str) -> tuple[str, str]:
+    match = re.search(rf"^## {re.escape(heading)}[ \t]*\r?$", index_text, re.MULTILINE)
+    if match is None:
+        raise ValueError(f"tasks.md must contain a '## {heading}' section")
+    return index_text[:match.start()], index_text[match.end():]
+
+
 def _extract_active_section(index_text: str) -> str:
     try:
-        _, active_and_after = index_text.split("## Active", 1)
-        active_section, _ = active_and_after.split("## Completed", 1)
+        _, active_and_after = _split_index_section(index_text, "Active")
+        active_section, _ = _split_index_section(active_and_after, "Completed")
     except ValueError as exc:
         raise ValueError("tasks.md must contain both '## Active' and '## Completed' sections") from exc
     return active_section
@@ -395,7 +402,7 @@ def _extract_active_section(index_text: str) -> str:
 
 def _extract_completed_section(index_text: str) -> str:
     try:
-        _, completed_section = index_text.split("## Completed", 1)
+        _, completed_section = _split_index_section(index_text, "Completed")
     except ValueError as exc:
         raise ValueError("tasks.md must contain a '## Completed' section") from exc
     return completed_section
@@ -437,8 +444,8 @@ def _build_completed_line(*, task_id: str, filename: str, run_date: str, home: P
     index_path = home / "tasks.md"
     index_text = index_path.read_text(encoding="utf-8")
     try:
-        _, active_and_after = index_text.split("## Active", 1)
-        active_section, _ = active_and_after.split("## Completed", 1)
+        _, active_and_after = _split_index_section(index_text, "Active")
+        active_section, _ = _split_index_section(active_and_after, "Completed")
     except ValueError as exc:
         raise ValueError("tasks.md must contain both '## Active' and '## Completed' sections") from exc
 
@@ -465,8 +472,8 @@ def _relocate_local_task(
     index_path = home / "tasks.md"
     index_text = index_path.read_text(encoding="utf-8")
     try:
-        before_active, active_and_after = index_text.split("## Active", 1)
-        active_section, after_completed = active_and_after.split("## Completed", 1)
+        before_active, active_and_after = _split_index_section(index_text, "Active")
+        active_section, after_completed = _split_index_section(active_and_after, "Completed")
     except ValueError as exc:
         raise ValueError("tasks.md must contain both '## Active' and '## Completed' sections") from exc
 
@@ -513,7 +520,7 @@ def _matches_task_index_line(line: str, *, task_id: str, filename: str) -> bool:
 
 
 def _reject_control_characters(field_name: str, value: str) -> None:
-    if any(ord(character) < 32 or ord(character) == 127 for character in value):
+    if any(ord(character) < 32 or ord(character) == 127 or character in "\u0085\u2028\u2029" for character in value):
         raise ValueError(f"Task {field_name} must not contain control characters")
 
 
@@ -521,8 +528,8 @@ def _append_active_index_line(*, home: Path, line: str) -> None:
     index_path = home / "tasks.md"
     index_text = index_path.read_text(encoding="utf-8")
     try:
-        before_active, active_and_after = index_text.split("## Active", 1)
-        active_section, after_completed = active_and_after.split("## Completed", 1)
+        before_active, active_and_after = _split_index_section(index_text, "Active")
+        active_section, after_completed = _split_index_section(active_and_after, "Completed")
     except ValueError as exc:
         raise ValueError("tasks.md must contain both '## Active' and '## Completed' sections") from exc
 
