@@ -44,6 +44,24 @@ class FakeRunner(RunnerAdapter):
 
 
 class DispatchExecutionTests(unittest.TestCase):
+    def test_nonzero_worker_exit_cannot_archive_a_success_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = self._create_repo_with_origin(root)
+            home = self._create_workspace_home(root)
+            self._write_local_task(home)
+            journal = home / "journal" / "2026-05-05" / "2100"
+            journal.mkdir(parents=True)
+            log = journal / "dispatch_log.json"
+            initialize_dispatch_log(log, pipeline_id="test", runner_name="fake", repo_slug="example", branch="main")
+            result = dispatch_manifest(
+                manifest=self._manifest(tasks=[self._local_manifest_task()]),
+                runner=FakeRunner(self._write_worker_script(root / "worker.sh", self._commit_success_body() + "exit 2\n")),
+                config=self._config(repo), workspace_home=home, journal_dir=journal, dispatch_log_path=log,
+            )
+            self.assertEqual(result["tasks"]["O00001"]["status"], "FAILURE")
+            self.assertTrue((home / "tasks" / "O00001_add_sample.md").exists())
+
     def test_success_requires_a_new_commit_on_the_task_branch_or_valid_pr_url(self) -> None:
         for scenario in ("old_commit", "detached_commit", "invalid_pr_url"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:

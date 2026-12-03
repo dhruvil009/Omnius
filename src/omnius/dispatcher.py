@@ -259,7 +259,7 @@ def _dispatch_one_task(
             base_ref=base_ref,
             max_time_minutes=max_time_minutes,
         )
-        _run_worker_process(
+        returncode = _run_worker_process(
             runner=runner,
             request=request,
             stdout_path=stdout_path,
@@ -272,6 +272,9 @@ def _dispatch_one_task(
             branch=branch,
             runner=runner,
         )
+        if returncode != 0 and task_state["status"] == "SUCCESS":
+            task_state["status"] = "FAILURE"
+            task_state["error"] = f"Worker exited with code {returncode} despite declaring SUCCESS"
         task_state = _verify_completion_artifact(
             task=task,
             task_state=task_state,
@@ -510,7 +513,7 @@ def _run_worker_process(
     stdout_path: Path,
     stderr_path: Path,
     worker_observer: Callable[[int | None, int | None], None] | None = None,
-) -> None:
+) -> int:
     worker_env = {
         **os.environ,
         "OMNIUS_WORKER": "1",
@@ -540,9 +543,7 @@ def _run_worker_process(
                     process.wait(timeout=timeout_seconds)
                 except subprocess.TimeoutExpired as exc:
                     raise _WorkerTimeout from exc
-                if process.returncode not in (0, 1):
-                    # Non-zero exit codes are still interpreted through the JSON envelope.
-                    return
+                return process.returncode
             except BaseException:
                 # Includes cancellation and failures in runtime bookkeeping. The
                 # worktree and runtime lock must outlive every worker process.
