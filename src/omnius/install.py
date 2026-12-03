@@ -89,7 +89,7 @@ def run_install(*, request: InstallRequest, workspace_home: Path, cwd: Path) -> 
             timezone=config.global_config.timezone,
             path_env=scheduler_env["PATH"],
         )
-    except (RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
@@ -146,7 +146,7 @@ def run_doctor(*, request: LifecycleRequest, workspace_home: Path) -> int:
             timezone=config.global_config.timezone,
             path_env=path_env,
         )
-    except (RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
@@ -172,7 +172,7 @@ def run_uninstall(*, request: LifecycleRequest, workspace_home: Path) -> int:
     backend = request.backend or install_state.get("backend") or _resolve_backend(None)
     try:
         location = _uninstall_backend(backend=backend, workspace_home=workspace_home)
-    except (RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 

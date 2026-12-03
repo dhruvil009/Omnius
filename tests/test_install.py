@@ -131,6 +131,33 @@ class InstallCommandTests(unittest.TestCase):
                     self.assertIn("backend: cron", result.stdout)
                     self.assertIn("matches_config: yes", result.stdout)
 
+    def test_lifecycle_reports_a_missing_scheduler_executable_without_a_traceback(self) -> None:
+        for command in ("install", "doctor", "uninstall"):
+            with self.subTest(command=command):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    home = root / ".omnius"
+                    (home / "state").mkdir(parents=True)
+                    empty_bin = root / "empty-bin"
+                    empty_bin.mkdir()
+                    state_path = home / "state" / "install_state.json"
+                    state_bytes = b'{"backend": "cron"}\n'
+                    state_path.write_bytes(state_bytes)
+                    (home / "omnius.toml").write_text(render_default_config(
+                        timezone="UTC", runner_default="codex", repo_slug="example",
+                        repo_path=str(root / "repo"), repo_branch="main",
+                    ))
+
+                    result = self.run_cli(
+                        command, "--backend", "cron",
+                        env_overrides={"HOME": str(root), "OMNIUS_HOME": str(home), "PATH": str(empty_bin)},
+                    )
+
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("crontab", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(state_path.read_bytes(), state_bytes)
+
     def test_install_creates_default_config_when_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
