@@ -11,6 +11,7 @@ import tempfile
 import time
 import importlib.resources as resources
 from typing import Callable
+from urllib.parse import urlsplit
 
 from omnius.config import OmniusConfig, RepoConfig, SUPPORTED_RUNNERS
 from omnius.costs import SessionCostRecord, update_aggregate_cost_ledger, write_session_cost_record
@@ -237,6 +238,7 @@ def _dispatch_one_task(
 
     try:
         _prepare_worktree(repo_path=repo_path, base_branch=repo.branch, branch=branch, worktree_path=worktree_path)
+        initial_commit = _git_rev_parse(worktree_path=worktree_path, ref="HEAD")
         task_source_path = workspace_home / task.source_ref
         task_body = task_source_path.read_text(encoding="utf-8")
         prompt_text = _render_worker_prompt(
@@ -276,6 +278,7 @@ def _dispatch_one_task(
             worktree_path=worktree_path,
             base_ref=base_ref,
             expected_branch=branch,
+            initial_commit=initial_commit,
         )
         ended_at_wall_clock = _now_iso()
     except _WorkerTimeout:
@@ -442,6 +445,7 @@ def _remove_existing_worktree(*, repo_path: Path, worktree_path: Path) -> None:
         for field in listed.stdout.split("\0")
     )
     if registered:
+        _run_git(worktree_path, ["symbolic-ref", "--quiet", "HEAD"])
         subprocess.run(
             ["git", "-C", str(repo_path), "worktree", "remove", str(worktree_path)],
             check=True,
@@ -457,6 +461,8 @@ def _remove_existing_worktree(*, repo_path: Path, worktree_path: Path) -> None:
 def _cleanup_worktree(*, repo_path: Path, worktree_path: Path) -> None:
     if not worktree_path.exists():
         return
+    # Removing a detached worktree can discard the only reference to its commits.
+    _run_git(worktree_path, ["symbolic-ref", "--quiet", "HEAD"])
     subprocess.run(
         ["git", "-C", str(repo_path), "worktree", "remove", str(worktree_path)],
         check=True,
@@ -689,12 +695,18 @@ def _verify_completion_artifact(
     worktree_path: Path,
     base_ref: str,
     expected_branch: str,
+    initial_commit: str,
 ) -> dict[str, object]:
     if task_state.get("status") != "SUCCESS":
         return task_state
 
     pr_url = _optional_string(task_state.get("pr_url"))
-    if pr_url:
+    try:
+        parsed_url = urlsplit(pr_url or "")
+        valid_pr_url = parsed_url.scheme in {"http", "https"} and bool(parsed_url.hostname) and bool(parsed_url.path.strip("/"))
+    except ValueError:
+        valid_pr_url = False
+    if valid_pr_url:
         task_state["artifact_status"] = "SUCCESS_WITH_ARTIFACT"
         task_state["artifact_type"] = "pr_url"
         return task_state
@@ -702,6 +714,7 @@ def _verify_completion_artifact(
     try:
         commit_count = _git_ahead_count(worktree_path=worktree_path, base_ref=base_ref)
         head_commit = _git_rev_parse(worktree_path=worktree_path, ref="HEAD")
+        branch_commit = _git_rev_parse(worktree_path=worktree_path, ref=f"refs/heads/{expected_branch}")
     except subprocess.CalledProcessError as exc:
         return _downgrade_success_without_artifact(
             task=task,
@@ -710,7 +723,8 @@ def _verify_completion_artifact(
             reason=f"Worker declared SUCCESS but Omnius could not verify a durable artifact: {exc}",
         )
 
-    if commit_count > 0:
+    if (commit_count > 0 and head_commit != initial_commit and branch_commit == head_commit
+            and task_state.get("branch") == expected_branch):
         task_state["artifact_status"] = "SUCCESS_WITH_ARTIFACT"
         task_state["artifact_type"] = "committed_branch"
         task_state["artifact_commit_count"] = commit_count
@@ -721,7 +735,7 @@ def _verify_completion_artifact(
         task=task,
         task_state=task_state,
         expected_branch=expected_branch,
-        reason="Worker declared SUCCESS but Omnius could not verify a durable artifact on the task branch.",
+        reason="Worker declared SUCCESS but Omnius could not verify a new durable artifact on the task branch.",
     )
 
 

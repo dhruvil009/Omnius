@@ -44,6 +44,37 @@ class FakeRunner(RunnerAdapter):
 
 
 class DispatchExecutionTests(unittest.TestCase):
+    def test_success_requires_a_new_commit_on_the_task_branch_or_valid_pr_url(self) -> None:
+        for scenario in ("old_commit", "detached_commit", "invalid_pr_url"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                repo = self._create_repo_with_origin(root)
+                home = self._create_workspace_home(root)
+                self._write_local_task(home)
+                branch = "omnius/2026-05-05/O00001"
+                if scenario == "old_commit":
+                    subprocess.run(["git", "-C", str(repo), "checkout", "-b", branch], check=True, capture_output=True)
+                    (repo / "old.txt").write_text("previous attempt")
+                    subprocess.run(["git", "-C", str(repo), "add", "old.txt"], check=True, capture_output=True)
+                    subprocess.run(["git", "-C", str(repo), "commit", "-m", "previous attempt"], check=True, capture_output=True)
+                    subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, capture_output=True)
+                body = 'printf \'{"status":"SUCCESS","branch":"%s","summary":"done","pr_url":"not-a-url"}\\n\' "$OMNIUS_BRANCH"\n'
+                if scenario == "old_commit":
+                    body = body.replace(',"pr_url":"not-a-url"', '')
+                if scenario == "detached_commit":
+                    body = "git checkout --detach\n" + self._commit_success_body()
+                journal = home / "journal" / "2026-05-05" / "2100"
+                journal.mkdir(parents=True)
+                log = journal / "dispatch_log.json"
+                initialize_dispatch_log(log, pipeline_id="test", runner_name="fake", repo_slug="example", branch="main")
+                result = dispatch_manifest(
+                    manifest=self._manifest(tasks=[self._local_manifest_task()]),
+                    runner=FakeRunner(self._write_worker_script(root / "worker.sh", body)),
+                    config=self._config(repo), workspace_home=home, journal_dir=journal, dispatch_log_path=log,
+                )
+                self.assertEqual(result["tasks"]["O00001"]["status"], "NO_ARTIFACT")
+                self.assertTrue((home / "tasks" / "O00001_add_sample.md").exists())
+
     def test_partial_worker_changes_survive_cleanup_and_retry(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
