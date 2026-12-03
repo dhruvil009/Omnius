@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
+import tempfile
 
 
 TASKS_TEMPLATE = (
@@ -26,6 +28,25 @@ class WorkspacePaths:
     inbox_dir: Path
     prompts_dir: Path
     schemas_dir: Path
+
+
+def _initialize_file_once(path: Path, text: str) -> None:
+    if path.exists():
+        return
+    descriptor, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temporary_path = Path(temp_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            # Publish complete contents without replacing another command's file.
+            os.link(temporary_path, path)
+        except FileExistsError:
+            pass
+    finally:
+        temporary_path.unlink(missing_ok=True)
 
 
 def bootstrap_workspace(home: Path) -> WorkspacePaths:
@@ -57,12 +78,7 @@ def bootstrap_workspace(home: Path) -> WorkspacePaths:
     ):
         directory.mkdir(parents=True, exist_ok=True)
 
-    tasks_index = home / "tasks.md"
-    if not tasks_index.exists():
-        tasks_index.write_text(TASKS_TEMPLATE)
-
-    recurring_state = paths.state_dir / "recurring_state.json"
-    if not recurring_state.exists():
-        recurring_state.write_text(json.dumps({}))
+    _initialize_file_once(home / "tasks.md", TASKS_TEMPLATE)
+    _initialize_file_once(paths.state_dir / "recurring_state.json", json.dumps({}))
 
     return paths

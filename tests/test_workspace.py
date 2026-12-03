@@ -1,11 +1,49 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from omnius.workspace import bootstrap_workspace
 
 
 class WorkspaceBootstrapTests(unittest.TestCase):
+    def test_bootstrap_preserves_seed_files_published_after_the_existence_check(self) -> None:
+        for relative_path in ("tasks.md", "state/recurring_state.json"):
+            with self.subTest(relative_path=relative_path):
+                with tempfile.TemporaryDirectory() as tmp:
+                    home = Path(tmp) / ".omnius"
+                    target = home / relative_path
+                    concurrent_data = b"Concurrent user data\n"
+                    original_exists = Path.exists
+
+                    def publish_after_absence_check(path):
+                        exists = original_exists(path)
+                        if path == target and not exists:
+                            path.write_bytes(concurrent_data)
+                            return False
+                        return exists
+
+                    with patch.object(Path, "exists", publish_after_absence_check):
+                        bootstrap_workspace(home)
+
+                    self.assertEqual(target.read_bytes(), concurrent_data)
+                    self.assertEqual(list(target.parent.glob(f".{target.name}.*.tmp")), [])
+
+    def test_bootstrap_does_not_follow_existing_dangling_seed_symlinks(self) -> None:
+        for relative_path in ("tasks.md", "state/recurring_state.json"):
+            with self.subTest(relative_path=relative_path):
+                with tempfile.TemporaryDirectory() as tmp:
+                    home = Path(tmp) / ".omnius"
+                    target = home / relative_path
+                    target.parent.mkdir(parents=True)
+                    external = Path(tmp) / "external_document"
+                    target.symlink_to(external)
+
+                    bootstrap_workspace(home)
+
+                    self.assertTrue(target.is_symlink())
+                    self.assertFalse(external.exists())
+
     def test_bootstrap_workspace_creates_expected_layout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / ".omnius"
