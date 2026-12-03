@@ -2,6 +2,7 @@ import plistlib
 import subprocess
 import tempfile
 import unittest
+import venv
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,6 +21,17 @@ from omnius.scheduler import (
 
 
 class CronSchedulerTests(unittest.TestCase):
+    def test_scheduler_preserves_virtualenv_interpreter(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            environment = Path(tmp) / "venv"
+            venv.EnvBuilder(with_pip=False, symlinks=True).create(environment)
+            command = build_omnius_run_command(str(environment / "bin" / "python"))
+            result = subprocess.run(
+                [command[0], "-c", "import sys; print(sys.prefix)"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(Path(result.stdout.strip()), environment)
+
     def test_install_preserves_crontab_when_read_fails(self) -> None:
         calls = []
 

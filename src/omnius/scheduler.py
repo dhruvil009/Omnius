@@ -40,7 +40,8 @@ def build_scheduler_environment(
 
 def build_omnius_run_command(python_executable: str | None = None) -> list[str]:
     executable = python_executable or sys.executable
-    return [str(Path(executable).resolve()), "-m", "omnius", "run"]
+    # Resolving symlinks here escapes virtualenvs and loses their site packages.
+    return [str(Path(executable).absolute()), "-m", "omnius", "run"]
 
 
 def default_backend_for_platform(platform: str | None = None) -> str:
