@@ -44,6 +44,37 @@ class FakeRunner(RunnerAdapter):
 
 
 class DispatchExecutionTests(unittest.TestCase):
+    def test_pipeline_budget_counts_time_between_workers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = self._create_repo_with_origin(root)
+            home = self._create_workspace_home(root)
+            self._write_local_task(home)
+            self._write_local_task(home, task_id="O00002", filename="O00002_second.md", title="Second", append=True)
+            journal = home / "journal" / "2026-05-05" / "2100"
+            journal.mkdir(parents=True)
+            log = journal / "dispatch_log.json"
+            initialize_dispatch_log(log, pipeline_id="test", runner_name="fake", repo_slug="example", branch="main")
+            runner = FakeRunner(self._write_worker_script(root / "worker.sh", self._commit_success_body()))
+            now = [0.0]
+            from omnius.dispatcher import _apply_task_side_effects
+
+            def slow_bookkeeping(**kwargs):
+                _apply_task_side_effects(**kwargs)
+                now[0] += 120.0
+
+            with patch("omnius.dispatcher.time.monotonic", side_effect=lambda: now[0]), patch(
+                "omnius.dispatcher._apply_task_side_effects", side_effect=slow_bookkeeping,
+            ):
+                result = dispatch_manifest(
+                    manifest=self._manifest(tasks=[self._local_manifest_task(), self._local_manifest_task(
+                        task_id="O00002", filename="O00002_second.md", title="Second")]),
+                    runner=runner, config=self._config(repo, pipeline_budget_minutes=1),
+                    workspace_home=home, journal_dir=journal, dispatch_log_path=log,
+                )
+            self.assertEqual(result["tasks"]["O00002"]["status"], "BUDGET_EXHAUSTED")
+            self.assertEqual(len(runner.requests), 1)
+
     def test_nonzero_worker_exit_cannot_archive_a_success_payload(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -685,7 +716,7 @@ class DispatchExecutionTests(unittest.TestCase):
                 self._commit_success_body(),
             )
             runner = FakeRunner(script_path)
-            with patch("omnius.dispatcher.time.monotonic", side_effect=[0.0, 240.0, 240.0, 300.0]):
+            with patch("omnius.dispatcher.time.monotonic", side_effect=[0.0, 0.0, 0.0, 240.0, 240.0, 240.0, 300.0]):
                 dispatch_manifest(
                     manifest=self._manifest(
                         tasks=[
@@ -767,7 +798,7 @@ class DispatchExecutionTests(unittest.TestCase):
                 tmp_path / "success.sh",
                 self._commit_success_body(),
             )
-            with patch("omnius.dispatcher.time.monotonic", side_effect=[0.0, 120.0]):
+            with patch("omnius.dispatcher.time.monotonic", side_effect=[0.0, 0.0, 0.0, 120.0, 120.0]):
                 result = dispatch_manifest(
                     manifest=self._manifest(
                         tasks=[

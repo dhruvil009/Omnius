@@ -117,12 +117,14 @@ def dispatch_manifest(
     planner_usage: UsageStats | None = None,
     runner_resolver: Callable[[str], RunnerAdapter] = get_runner,
     worker_observer: Callable[[int | None, int | None], None] | None = None,
+    pipeline_started_at: float | None = None,
 ) -> dict[str, object]:
     repo_lookup = {repo.slug: repo for repo in config.repos}
     run_date = date.fromisoformat(str(manifest["run_date"]))
     failure_threshold = config.global_config.max_consecutive_failures
     consecutive_failures = 0
-    elapsed_pipeline_seconds = 0.0
+    if pipeline_started_at is None:
+        pipeline_started_at = time.monotonic()
     known_total_cost_usd = planner_usage.cost_usd if planner_usage is not None else None
     update_dispatch_log(
         dispatch_log_path,
@@ -140,7 +142,7 @@ def dispatch_manifest(
         task = _parse_dispatch_task(raw_task)
         effective_agent = _resolve_task_agent(task=task, default_runner_name=config.runner.default)
         task_runner = runner if task.agent in (None, config.runner.default) else runner_resolver(effective_agent)
-        remaining_budget_minutes = config.global_config.pipeline_budget_minutes - (elapsed_pipeline_seconds / 60)
+        remaining_budget_minutes = config.global_config.pipeline_budget_minutes - ((time.monotonic() - pipeline_started_at) / 60)
         if remaining_budget_minutes <= 0:
             task_state = _build_skipped_task_state(task=task, status="BUDGET_EXHAUSTED", agent=effective_agent)
             update_dispatch_log(
@@ -169,7 +171,6 @@ def dispatch_manifest(
             agent=effective_agent,
             worker_observer=worker_observer,
         )
-        elapsed_pipeline_seconds += float(task_state["duration_seconds"])
         _apply_task_side_effects(
             task=task,
             task_state=task_state,
