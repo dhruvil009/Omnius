@@ -10,11 +10,59 @@ from omnius.status import (
     load_status_snapshot,
     render_attention,
     render_status_table,
+    resolve_latest_journal,
 )
 from omnius.workspace import bootstrap_workspace
 
 
 class StatusTests(unittest.TestCase):
+    def test_old_corrupt_log_does_not_block_latest_status(self) -> None:
+        for corrupt_data in (b"{invalid", b"\xff", b"", b"[]"):
+            with self.subTest(corrupt_data=corrupt_data):
+                with TemporaryDirectory() as tmp:
+                    home = Path(tmp) / ".omnius"
+                    older = self._seed_run(home=home, run_date="2026-05-06", run_time="0600", pipeline_status="completed")
+                    latest = self._seed_run(home=home, run_date="2026-05-06", run_time="2100", pipeline_status="completed")
+                    (older / "dispatch_log.json").write_bytes(corrupt_data)
+
+                    self.assertEqual(load_status_snapshot(home).journal_dir, latest)
+                    self.assertEqual(load_status_snapshot(home, run_date="2026-05-06").journal_dir, latest)
+
+    def test_corrupt_newest_log_is_selected_and_reported(self) -> None:
+        for corrupt_data in (b"{invalid", b"\xff", b"", b"[]"):
+            with self.subTest(corrupt_data=corrupt_data):
+                with TemporaryDirectory() as tmp:
+                    home = Path(tmp) / ".omnius"
+                    self._seed_run(home=home, run_date="2026-05-06", run_time="2100", pipeline_status="completed")
+                    latest = self._seed_run(home=home, run_date="2026-05-06", run_time="2200", pipeline_status="completed")
+                    (latest / "dispatch_log.json").write_bytes(corrupt_data)
+
+                    self.assertEqual(resolve_latest_journal(home), latest)
+                    with self.assertRaises(ValueError):
+                        load_status_snapshot(home)
+
+    def test_status_selection_preserves_started_at_order_over_directory_names(self) -> None:
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".omnius"
+            latest = self._seed_run(home=home, run_date="2026-05-05", run_time="2100", pipeline_status="completed")
+            self._seed_run(home=home, run_date="2026-05-06", run_time="2100", pipeline_status="completed")
+            update_dispatch_log(
+                latest / "dispatch_log.json",
+                patch={"pipeline": {"started_at": "2026-05-07T21:00:00Z"}},
+            )
+
+            self.assertEqual(load_status_snapshot(home).journal_dir, latest)
+
+    def test_status_selection_normalizes_naive_started_at_timestamps(self) -> None:
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".omnius"
+            older = self._seed_run(home=home, run_date="2026-05-06", run_time="2100", pipeline_status="completed")
+            latest = self._seed_run(home=home, run_date="2026-05-06", run_time="2200", pipeline_status="completed")
+            update_dispatch_log(older / "dispatch_log.json", patch={"pipeline": {"started_at": "2026-05-06T21:00:00Z"}})
+            update_dispatch_log(latest / "dispatch_log.json", patch={"pipeline": {"started_at": "2026-05-06T22:00:00"}})
+
+            self.assertEqual(load_status_snapshot(home).journal_dir, latest)
+
     def test_load_latest_run_status_prefers_latest_journal_with_dispatch_log(self) -> None:
         with TemporaryDirectory() as tmp:
             home = Path(tmp) / ".omnius"

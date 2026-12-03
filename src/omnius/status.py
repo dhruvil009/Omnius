@@ -41,23 +41,36 @@ def load_status_snapshot(home: Path, *, run_date: str | None = None) -> StatusSn
 def resolve_latest_journal(home: Path, *, run_date: str | None = None) -> Path:
     journal_root = home / "journal"
     search_root = journal_root / run_date if run_date is not None else journal_root
-    candidates: list[tuple[datetime, str, Path]] = []
+    latest_metadata: tuple[datetime, str, Path] | None = None
+    latest_fallback: tuple[str, Path] | None = None
     for dispatch_log_path in search_root.rglob("dispatch_log.json"):
-        payload = _read_optional_json(dispatch_log_path)
-        if not isinstance(payload, dict):
-            continue
-        pipeline = payload.get("pipeline", {})
+        try:
+            payload = _read_optional_json(dispatch_log_path)
+        except (OSError, ValueError):
+            payload = None
+        pipeline = payload.get("pipeline", {}) if isinstance(payload, dict) else {}
         if not isinstance(pipeline, dict):
             pipeline = {}
         started_at = _parse_started_at(pipeline.get("started_at"))
         relative_key = dispatch_log_path.parent.relative_to(journal_root).as_posix()
-        candidates.append((started_at, relative_key, dispatch_log_path.parent))
+        if started_at is None:
+            fallback = (relative_key, dispatch_log_path.parent)
+            if latest_fallback is None or fallback[0] > latest_fallback[0]:
+                latest_fallback = fallback
+        else:
+            candidate = (started_at, relative_key, dispatch_log_path.parent)
+            if latest_metadata is None or candidate[:2] > latest_metadata[:2]:
+                latest_metadata = candidate
 
-    if not candidates:
+    if latest_metadata is None and latest_fallback is None:
         if run_date is not None:
             raise FileNotFoundError(f"No Omnius runs found for {run_date} under {journal_root / run_date}")
         raise FileNotFoundError(f"No Omnius runs found under {journal_root}")
-    return max(candidates, key=lambda item: (item[0], item[1]))[2]
+    # Directory timestamps have no timezone. Compare their paths when metadata
+    # is unavailable, so a corrupt newest run is reported instead of hidden.
+    if latest_fallback is not None and (latest_metadata is None or latest_fallback[0] > latest_metadata[1]):
+        return latest_fallback[1]
+    return latest_metadata[2]
 
 
 def build_status_payload(journal_dir: Path) -> dict[str, object]:
@@ -323,13 +336,15 @@ def _optional_manifest_string(manifest: dict[str, object] | None, key: str) -> s
     return value
 
 
-def _parse_started_at(raw_value: object) -> datetime:
+def _parse_started_at(raw_value: object) -> datetime | None:
     if isinstance(raw_value, str):
         try:
-            return datetime.fromisoformat(raw_value)
+            parsed = datetime.fromisoformat(raw_value)
         except ValueError:
             pass
-    return datetime.min.replace(tzinfo=timezone.utc)
+        else:
+            return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+    return None
 
 
 def _pending_approval_count_from_dispatch_log(dispatch_log: dict[str, object]) -> int:
