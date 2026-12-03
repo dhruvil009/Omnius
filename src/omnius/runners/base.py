@@ -222,7 +222,7 @@ def normalize_runner_text_output(output: str, *, preferred_keys: tuple[str, ...]
     full_json = _try_load_json(stripped)
     if full_json is not None:
         extracted = _extract_text_from_payload(full_json, preferred_keys, fallback_json=True)
-        if extracted:
+        if extracted is not None:
             return extracted.strip()
 
     for line in reversed(stripped.splitlines()):
@@ -230,7 +230,7 @@ def normalize_runner_text_output(output: str, *, preferred_keys: tuple[str, ...]
         if line_payload is None:
             continue
         extracted = _extract_text_from_payload(line_payload, preferred_keys, fallback_json=False)
-        if extracted:
+        if extracted is not None:
             return extracted.strip()
 
     return stripped

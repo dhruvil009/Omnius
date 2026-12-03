@@ -246,6 +246,21 @@ class RunnerCommandTests(unittest.TestCase):
         self.assertEqual(invocation.command[0], str(fake_claude))
         self.assertIn("--print", invocation.command)
 
+    def test_real_claude_dayprep_preserves_empty_json_result(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_claude = self._write_fake_runner(
+                Path(tmp),
+                "fake-claude",
+                version="claude 4.0.0",
+                output='{"type":"result","subtype":"success","is_error":false,"result":""}',
+            )
+            with patch.dict(os.environ, {"OMNIUS_CLAUDE_BIN": str(fake_claude)}, clear=False):
+                invocation = ClaudeRunner(planner_dayprep_mode="real").invoke_dayprep(
+                    task_id="dayprep-run", prompt="Compile brief",
+                )
+
+        self.assertEqual(invocation.brief_markdown, "")
+
     def test_placeholder_planner_does_not_execute_configured_binary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             marker = Path(tmp) / "called"
@@ -272,6 +287,14 @@ class RunnerCommandTests(unittest.TestCase):
         output = '{"plan_text":"Final plan"}\n{"event":"done"}\n'
 
         self.assertEqual(normalize_runner_text_output(output, preferred_keys=("plan_text",)), "Final plan")
+
+    def test_normalize_runner_text_output_preserves_explicit_empty_final_text(self) -> None:
+        output = '{"text":"Earlier text"}\n{"result":""}\n{"event":"done"}\n'
+
+        self.assertEqual(normalize_runner_text_output(output), "")
+
+    def test_normalize_runner_text_output_keeps_generic_empty_object_fallback(self) -> None:
+        self.assertEqual(normalize_runner_text_output("{}"), "{}")
 
     def test_claude_worker_rejects_error_envelopes_and_retains_usage(self) -> None:
         for subtype, is_error in (("success", True), ("error_max_turns", False)):

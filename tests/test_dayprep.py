@@ -9,8 +9,9 @@ from omnius.runners.base import DayPrepInvocation, PlannerInvocation, RunnerAdap
 
 
 class SuccessfulDayPrepRunner(RunnerAdapter):
-    def __init__(self) -> None:
+    def __init__(self, *, brief_markdown: str = "# Omnius — 2026-05-06\n\nCompiled brief\n") -> None:
         self.prompts: list[str] = []
+        self.brief_markdown = brief_markdown
 
     @property
     def name(self) -> str:
@@ -33,7 +34,7 @@ class SuccessfulDayPrepRunner(RunnerAdapter):
         return DayPrepInvocation(
             runner_name=self.name,
             task_id=task_id,
-            brief_markdown="# Omnius — 2026-05-06\n\nCompiled brief\n",
+            brief_markdown=self.brief_markdown,
             usage=UsageStats(cost_usd=0.02, turns=5),
         )
 
@@ -44,6 +45,28 @@ class FailingDayPrepRunner(SuccessfulDayPrepRunner):
 
 
 class DayPrepTests(unittest.TestCase):
+    def test_run_dayprep_uses_fallback_when_successful_invocation_returns_blank_brief(self) -> None:
+        for brief_markdown in ("", " \n\t\r "):
+            with self.subTest(brief=brief_markdown), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp) / ".omnius"
+                journal_dir, dispatch_log_path = self._seed_run(home)
+                (home / "daily_brief.md").write_text("Previous brief\n", encoding="utf-8")
+
+                result = run_dayprep(
+                    runner=SuccessfulDayPrepRunner(brief_markdown=brief_markdown),
+                    workspace_home=home,
+                    journal_dir=journal_dir,
+                    dispatch_log_path=dispatch_log_path,
+                )
+
+                self.assertTrue(result.used_fallback)
+                self.assertEqual(result.brief_path, journal_dir / "daily_brief_fallback.md")
+                fallback = result.brief_path.read_text(encoding="utf-8")
+                self.assertIn("empty brief", fallback)
+                self.assertIn("O00001 Add sample", fallback)
+                self.assertEqual((home / "daily_brief.md").read_text(encoding="utf-8"), fallback)
+                self.assertFalse((journal_dir / "daily_brief.md").exists())
+
     def test_run_dayprep_writes_compiler_brief_and_latest_pointer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / ".omnius"

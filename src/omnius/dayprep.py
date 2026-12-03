@@ -42,6 +42,8 @@ def run_dayprep(
     try:
         invocation = runner.invoke_dayprep(task_id="dayprep-run", prompt=prompt)
         brief_text = invocation.brief_markdown
+        if not brief_text.strip():
+            raise ValueError("Day prep returned an empty brief")
         brief_path = journal_dir / "daily_brief.md"
         warning_banner = None
         command = invocation.command
