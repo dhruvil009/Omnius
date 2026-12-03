@@ -226,6 +226,7 @@ def _dispatch_one_task(
     worker_observer: Callable[[int | None, int | None], None] | None = None,
 ) -> dict[str, object]:
     started_at = time.monotonic()
+    deadline = started_at + max_time_minutes * 60
     started_at_wall_clock = _now_iso()
     ended_at_wall_clock: str | None = None
     repo_path = Path(repo.path).expanduser()
@@ -238,16 +239,20 @@ def _dispatch_one_task(
     task_state: dict[str, object] = {}
 
     try:
-        _prepare_worktree(repo_path=repo_path, base_branch=repo.branch, branch=branch, worktree_path=worktree_path)
-        initial_commit = _git_rev_parse(worktree_path=worktree_path, ref="HEAD")
+        _prepare_worktree(repo_path=repo_path, base_branch=repo.branch, branch=branch, worktree_path=worktree_path, deadline=deadline)
+        initial_commit = _git_rev_parse(worktree_path=worktree_path, ref="HEAD", deadline=deadline)
         task_source_path = workspace_home / task.source_ref
         task_body = task_source_path.read_text(encoding="utf-8")
+        remaining_minutes = (deadline - time.monotonic()) / 60
+        if remaining_minutes <= 0:
+            raise _WorkerTimeout
         prompt_text = _render_worker_prompt(
             task=task,
             branch=branch,
             base_ref=base_ref,
             journal_dir=journal_dir,
             task_body=task_body,
+            max_time_minutes=remaining_minutes,
         )
         prompt_path.write_text(prompt_text, encoding="utf-8")
         request = WorkerRequest(
@@ -258,7 +263,7 @@ def _dispatch_one_task(
             journal_dir=journal_dir,
             branch=branch,
             base_ref=base_ref,
-            max_time_minutes=max_time_minutes,
+            max_time_minutes=remaining_minutes,
         )
         returncode = _run_worker_process(
             runner=runner,
@@ -285,7 +290,7 @@ def _dispatch_one_task(
             initial_commit=initial_commit,
         )
         ended_at_wall_clock = _now_iso()
-    except _WorkerTimeout:
+    except (_WorkerTimeout, subprocess.TimeoutExpired):
         task_state = {
             "id": task.task_id,
             "title": task.title,
@@ -309,7 +314,7 @@ def _dispatch_one_task(
     finally:
         try:
             _cleanup_worktree(repo_path=repo_path, worktree_path=worktree_path)
-        except (OSError, subprocess.CalledProcessError) as exc:
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             task_state["worktree_path"] = str(worktree_path)
             task_state["cleanup_error"] = f"Worktree retained for review at {worktree_path}: {exc}"
 
@@ -428,33 +433,35 @@ def _aggregate_notes(dispatch_result: dict[str, object]) -> str:
     return ""
 
 
-def _prepare_worktree(*, repo_path: Path, base_branch: str, branch: str, worktree_path: Path) -> None:
-    _remove_existing_worktree(repo_path=repo_path, worktree_path=worktree_path)
-    _run_git(repo_path, ["fetch", "origin", base_branch])
-    if _branch_exists(repo_path, branch):
-        _run_git(repo_path, ["worktree", "add", str(worktree_path), branch])
+def _prepare_worktree(*, repo_path: Path, base_branch: str, branch: str, worktree_path: Path, deadline: float | None = None) -> None:
+    _remove_existing_worktree(repo_path=repo_path, worktree_path=worktree_path, deadline=deadline)
+    _run_git(repo_path, ["fetch", "origin", base_branch], deadline=deadline)
+    if _branch_exists(repo_path, branch, deadline=deadline):
+        _run_git(repo_path, ["worktree", "add", str(worktree_path), branch], deadline=deadline)
         return
-    _run_git(repo_path, ["worktree", "add", "-b", branch, str(worktree_path), f"origin/{base_branch}"])
+    _run_git(repo_path, ["worktree", "add", "-b", branch, str(worktree_path), f"origin/{base_branch}"], deadline=deadline)
 
 
-def _remove_existing_worktree(*, repo_path: Path, worktree_path: Path) -> None:
+def _remove_existing_worktree(*, repo_path: Path, worktree_path: Path, deadline: float | None = None) -> None:
     listed = subprocess.run(
         ["git", "-C", str(repo_path), "worktree", "list", "--porcelain", "-z"],
         capture_output=True,
         text=True,
         check=True,
+        timeout=_git_timeout(deadline),
     )
     registered = any(
         field.startswith("worktree ") and Path(field.removeprefix("worktree ")).resolve() == worktree_path.resolve()
         for field in listed.stdout.split("\0")
     )
     if registered:
-        _run_git(worktree_path, ["symbolic-ref", "--quiet", "HEAD"])
+        _run_git(worktree_path, ["symbolic-ref", "--quiet", "HEAD"], deadline=deadline)
         subprocess.run(
             ["git", "-C", str(repo_path), "worktree", "remove", str(worktree_path)],
             check=True,
             capture_output=True,
             text=True,
+            timeout=_git_timeout(deadline),
         )
     if worktree_path.exists():
         # An unregistered directory may contain work from an interrupted setup.
@@ -472,6 +479,7 @@ def _cleanup_worktree(*, repo_path: Path, worktree_path: Path) -> None:
         check=True,
         capture_output=True,
         text=True,
+        timeout=_git_timeout(None),
     )
 
 
@@ -482,6 +490,7 @@ def _render_worker_prompt(
     base_ref: str,
     journal_dir: Path,
     task_body: str,
+    max_time_minutes: float | None = None,
 ) -> str:
     template = _load_worker_prompt_template(task.task_type)
     return template.format(
@@ -491,7 +500,7 @@ def _render_worker_prompt(
         branch=branch,
         base_ref=base_ref,
         journal_dir=str(journal_dir),
-        max_time_minutes=task.max_time_minutes,
+        max_time_minutes=task.max_time_minutes if max_time_minutes is None else round(max_time_minutes, 2),
         complexity=task.complexity,
         task_type=task.task_type,
         task_body=task_body,
@@ -885,12 +894,22 @@ def _parse_optional_agent(value: object, *, task_id: str) -> str | None:
     return normalized
 
 
-def _run_git(repo_path: Path, args: list[str]) -> None:
+def _git_timeout(deadline: float | None) -> float:
+    if deadline is None:
+        return 60.0
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise _WorkerTimeout
+    return remaining
+
+
+def _run_git(repo_path: Path, args: list[str], *, deadline: float | None = None) -> None:
     subprocess.run(
         ["git", "-C", str(repo_path), *args],
         check=True,
         capture_output=True,
         text=True,
+        timeout=_git_timeout(deadline),
     )
 
 
@@ -900,25 +919,28 @@ def _git_ahead_count(*, worktree_path: Path, base_ref: str) -> int:
         check=True,
         capture_output=True,
         text=True,
+        timeout=_git_timeout(None),
     )
     return int(completed.stdout.strip() or "0")
 
 
-def _git_rev_parse(*, worktree_path: Path, ref: str) -> str:
+def _git_rev_parse(*, worktree_path: Path, ref: str, deadline: float | None = None) -> str:
     completed = subprocess.run(
         ["git", "-C", str(worktree_path), "rev-parse", "--verify", ref],
         check=True,
         capture_output=True,
         text=True,
+        timeout=_git_timeout(deadline),
     )
     return completed.stdout.strip()
 
 
-def _branch_exists(repo_path: Path, branch: str) -> bool:
+def _branch_exists(repo_path: Path, branch: str, *, deadline: float | None = None) -> bool:
     completed = subprocess.run(
         ["git", "-C", str(repo_path), "rev-parse", "--verify", "--quiet", branch],
         capture_output=True,
         text=True,
+        timeout=_git_timeout(deadline),
     )
     return completed.returncode == 0
 

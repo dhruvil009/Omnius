@@ -44,6 +44,44 @@ class FakeRunner(RunnerAdapter):
 
 
 class DispatchExecutionTests(unittest.TestCase):
+    def _timed_worker(self, now, durations):
+        elapsed = iter(durations)
+
+        def run(**kwargs):
+            result = _run_worker_process(**kwargs)
+            now[0] += next(elapsed)
+            return result
+
+        return run
+
+    def test_worktree_preparation_uses_the_task_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = self._create_repo_with_origin(root)
+            home = self._create_workspace_home(root)
+            self._write_local_task(home)
+            journal = home / "journal" / "2026-05-05" / "2100"
+            journal.mkdir(parents=True)
+            log = journal / "dispatch_log.json"
+            initialize_dispatch_log(log, pipeline_id="test", runner_name="fake", repo_slug="example", branch="main")
+            runner = FakeRunner(self._write_worker_script(root / "worker.sh", self._commit_success_body()))
+            now = [0.0]
+
+            def slow_prepare(**kwargs):
+                _prepare_worktree(**kwargs)
+                now[0] += 120.0
+
+            with patch("omnius.dispatcher.time.monotonic", side_effect=lambda: now[0]), patch(
+                "omnius.dispatcher._prepare_worktree", side_effect=slow_prepare,
+            ):
+                result = dispatch_manifest(
+                    manifest=self._manifest(tasks=[self._local_manifest_task(max_time_minutes=1)]),
+                    runner=runner, config=self._config(repo), workspace_home=home,
+                    journal_dir=journal, dispatch_log_path=log,
+                )
+            self.assertEqual(result["tasks"]["O00001"]["status"], "TIMEOUT")
+            self.assertEqual(runner.requests, [])
+
     def test_pipeline_budget_counts_time_between_workers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -716,7 +754,10 @@ class DispatchExecutionTests(unittest.TestCase):
                 self._commit_success_body(),
             )
             runner = FakeRunner(script_path)
-            with patch("omnius.dispatcher.time.monotonic", side_effect=[0.0, 0.0, 0.0, 240.0, 240.0, 240.0, 300.0]):
+            now = [0.0]
+            with patch("omnius.dispatcher.time.monotonic", side_effect=lambda: now[0]), patch(
+                "omnius.dispatcher._run_worker_process", side_effect=self._timed_worker(now, [240.0, 60.0]),
+            ):
                 dispatch_manifest(
                     manifest=self._manifest(
                         tasks=[
@@ -798,7 +839,10 @@ class DispatchExecutionTests(unittest.TestCase):
                 tmp_path / "success.sh",
                 self._commit_success_body(),
             )
-            with patch("omnius.dispatcher.time.monotonic", side_effect=[0.0, 0.0, 0.0, 120.0, 120.0]):
+            now = [0.0]
+            with patch("omnius.dispatcher.time.monotonic", side_effect=lambda: now[0]), patch(
+                "omnius.dispatcher._run_worker_process", side_effect=self._timed_worker(now, [120.0]),
+            ):
                 result = dispatch_manifest(
                     manifest=self._manifest(
                         tasks=[
