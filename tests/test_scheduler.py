@@ -1,14 +1,19 @@
 import plistlib
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from omnius.scheduler import (
     build_omnius_run_command,
     build_scheduler_environment,
+    install_launchd_schedule,
+    inspect_launchd_schedule,
     render_cron_block,
     render_launchd_plist,
     replace_managed_cron_block,
     translate_cron_to_launchd,
+    uninstall_launchd_schedule,
 )
 
 
@@ -64,6 +69,27 @@ class CronSchedulerTests(unittest.TestCase):
 
 
 class LaunchdSchedulerTests(unittest.TestCase):
+    def test_custom_workspace_uses_user_launchagents_for_entire_lifecycle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            user_home = Path(tmp) / "user"
+            workspace = Path(tmp) / "external" / "omnius"
+            expected = user_home / "Library" / "LaunchAgents" / "dev.omnius.pipeline.plist"
+            command = ["/usr/bin/python3", "-m", "omnius", "run"]
+            with patch("pathlib.Path.home", return_value=user_home), patch("omnius.scheduler.subprocess.run"):
+                installed = install_launchd_schedule(
+                    workspace_home=workspace, schedule="0 21 * * 0-4", command=command,
+                )
+                self.assertEqual(installed, expected)
+                payload = plistlib.loads(expected.read_bytes())
+                self.assertEqual(payload["WorkingDirectory"], str(workspace))
+                status = inspect_launchd_schedule(
+                    workspace_home=workspace, schedule="0 21 * * 0-4", command=command,
+                )
+                self.assertTrue(status.installed)
+                self.assertTrue(status.matches_config)
+                uninstall_launchd_schedule(workspace_home=workspace)
+                self.assertFalse(expected.exists())
+
     def test_translate_supported_cron_to_launchd_intervals(self) -> None:
         intervals = translate_cron_to_launchd("0 21 * * 0-4")
         self.assertEqual(len(intervals), 5)

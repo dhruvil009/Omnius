@@ -211,7 +211,9 @@ def render_launchd_plist(
 
 
 def launchd_plist_path(home: Path) -> Path:
-    return home.expanduser().parent / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
+    # LaunchAgents belong to the login user, even when OMNIUS_HOME is on
+    # another volume or nested beneath an arbitrary project directory.
+    return Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
 
 
 def install_launchd_schedule(

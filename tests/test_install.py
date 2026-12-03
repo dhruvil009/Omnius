@@ -332,6 +332,7 @@ class InstallCommandTests(unittest.TestCase):
                 env_overrides={
                     "OMNIUS_HOME": str(home),
                     "OMNIUS_TEST_LAUNCHCTL_LOG": str(launchctl_log),
+                    "HOME": str(tmp_path),
                     "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
                 },
             )
@@ -348,6 +349,7 @@ class InstallCommandTests(unittest.TestCase):
                 env_overrides={
                     "OMNIUS_HOME": str(home),
                     "OMNIUS_TEST_LAUNCHCTL_LOG": str(launchctl_log),
+                    "HOME": str(tmp_path),
                     "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
                 },
             )
