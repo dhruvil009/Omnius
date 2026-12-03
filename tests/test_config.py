@@ -1,5 +1,6 @@
 import tempfile
 import textwrap
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -137,6 +138,26 @@ class ConfigTests(unittest.TestCase):
         )
 
         self.assertIn('planner_dayprep_mode = "placeholder"', rendered)
+
+    def test_render_default_config_preserves_special_characters_in_strings(self) -> None:
+        values = ('a"b', r"a\b", "a\nb\r\t\b\f\x00\x1f\x7f", "café 🛠")
+        for value in values:
+            with self.subTest(value=value):
+                rendered = render_default_config(
+                    timezone=value,
+                    runner_default=value,
+                    repo_slug=value,
+                    repo_path=value,
+                    repo_branch=value,
+                )
+
+                parsed = tomllib.loads(rendered)
+
+                self.assertEqual(parsed["global"]["timezone"], value)
+                self.assertEqual(parsed["runner"]["default"], value)
+                self.assertEqual(parsed["repos"][0]["slug"], value)
+                self.assertEqual(parsed["repos"][0]["path"], value)
+                self.assertEqual(parsed["repos"][0]["branch"], value)
 
     def test_load_config_wraps_missing_required_sections(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

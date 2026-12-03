@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import textwrap
 import tomllib
@@ -175,6 +176,11 @@ def load_config(path: Path) -> OmniusConfig:
     )
 
 
+def _toml_string(value: str) -> str:
+    # TOML shares JSON escapes but forbids raw DEL and Unicode surrogate escapes.
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
 def render_default_config(
     *,
     timezone: str,
@@ -186,7 +192,7 @@ def render_default_config(
     return textwrap.dedent(
         f"""
         [global]
-        timezone = "{timezone}"
+        timezone = {_toml_string(timezone)}
         pipeline_cron = "{DEFAULT_PIPELINE_CRON}"
         pipeline_budget_minutes = {DEFAULT_PIPELINE_BUDGET_MINUTES}
         default_task_budget_minutes = {DEFAULT_TASK_BUDGET_MINUTES}
@@ -194,7 +200,7 @@ def render_default_config(
         notification_backend = "{DEFAULT_NOTIFICATION_BACKEND}"
 
         [runner]
-        default = "{runner_default}"
+        default = {_toml_string(runner_default)}
         planner_dayprep_mode = "{DEFAULT_PLANNER_DAYPREP_MODE}"
 
         [capabilities]
@@ -204,9 +210,9 @@ def render_default_config(
         second_opinion = "auto"
 
         [[repos]]
-        slug = "{repo_slug}"
-        path = "{repo_path}"
-        branch = "{repo_branch}"
+        slug = {_toml_string(repo_slug)}
+        path = {_toml_string(repo_path)}
+        branch = {_toml_string(repo_branch)}
         role = "primary"
         labels = []
         """
