@@ -69,6 +69,21 @@ class TaskCommandEntry:
         }
 
 
+def _task_path(home: Path, filename: str, *, subdirectory: str | None = None) -> Path:
+    _reject_control_characters("filename", filename)
+    if not filename or Path(filename).name != filename or filename in {".", ".."}:
+        raise ValueError(f"Task filename must be a plain filename: {filename}")
+    directory = home / "tasks"
+    expected_directory = home.resolve() / "tasks"
+    if subdirectory is not None:
+        directory /= subdirectory
+        expected_directory /= subdirectory
+    path = directory / filename
+    if path.is_symlink() or path.resolve().parent != expected_directory:
+        raise ValueError(f"Task filename must stay within its task directory: {filename}")
+    return path
+
+
 def load_local_task_entries(home: Path) -> list[LocalTaskEntry]:
     index_text = (home / "tasks.md").read_text(encoding="utf-8")
     active_section = _extract_active_section(index_text)
@@ -83,7 +98,7 @@ def load_local_task_entries(home: Path) -> list[LocalTaskEntry]:
             raise ValueError(f"Malformed task entry in ## Active at line {line_number}: {line}")
 
         filename = match.group("filename")
-        body = (home / "tasks" / filename).read_text(encoding="utf-8")
+        body = _task_path(home, filename).read_text(encoding="utf-8")
         metadata = _parse_frontmatter(body) if body.startswith("---") else {}
         entries.append(
             LocalTaskEntry(
@@ -110,7 +125,7 @@ def list_active_task_entries(home: Path) -> list[TaskCommandEntry]:
         if match is None:
             raise ValueError(f"Malformed task entry in ## Active at line {line_number}: {line}")
         filename = match.group("filename")
-        path = home / "tasks" / filename
+        path = _task_path(home, filename)
         body = path.read_text(encoding="utf-8")
         metadata = _parse_frontmatter(body) if body.startswith("---") else {}
         parsed_agent = _parse_agent(metadata.get("agent"), task_id=match.group("task_id"))
@@ -137,6 +152,7 @@ def list_pending_task_entries(home: Path) -> list[TaskCommandEntry]:
     entries: list[TaskCommandEntry] = []
 
     for path in sorted(pending_dir.glob("*.md")):
+        path = _task_path(home, path.name, subdirectory="pending_approval")
         body = path.read_text(encoding="utf-8")
         metadata = _parse_frontmatter(body) if body.startswith("---") else {}
         task_id = _task_id_from_filename(path.name)
@@ -199,7 +215,7 @@ def list_completed_task_entries(home: Path) -> list[TaskCommandEntry]:
         if match is None:
             raise ValueError(f"Malformed task entry in ## Completed at line {line_number}: {line}")
         filename = match.group("filename")
-        path = home / "tasks" / "completed" / filename
+        path = _task_path(home, filename, subdirectory="completed")
         body = path.read_text(encoding="utf-8") if path.exists() else ""
         metadata = _parse_frontmatter(body) if body.startswith("---") else {}
         completed_on = match.group("completed_on")
@@ -281,7 +297,7 @@ def add_local_task(
 
     task_id = allocate_next_local_task_id(home)
     filename = f"{task_id}_{_slugify_title(title)}.md"
-    path = home / "tasks" / filename
+    path = _task_path(home, filename)
     if path.exists():
         raise FileExistsError(path)
 
@@ -351,6 +367,7 @@ def load_recurring_task_entries(home: Path) -> list[RecurringTaskEntry]:
         match = _RECURRING_FILENAME_RE.match(path.name)
         if match is None:
             continue
+        path = _task_path(home, path.name, subdirectory="recurring")
         body = path.read_text(encoding="utf-8")
         metadata = _parse_frontmatter(body)
         max_time_minutes_raw = metadata.get("max_time_minutes")
@@ -420,7 +437,7 @@ def archive_local_task_success(
         home=home,
         task_id=task_id,
         filename=filename,
-        destination_dir=home / "tasks" / "completed",
+        destination_subdirectory="completed",
         completed_line=archived_completed_line,
     )
 
@@ -435,7 +452,7 @@ def move_local_task_to_pending_approval(
         home=home,
         task_id=task_id,
         filename=filename,
-        destination_dir=home / "tasks" / "pending_approval",
+        destination_subdirectory="pending_approval",
         completed_line=None,
     )
 
@@ -461,11 +478,11 @@ def _relocate_local_task(
     home: Path,
     task_id: str,
     filename: str,
-    destination_dir: Path,
+    destination_subdirectory: str,
     completed_line: str | None,
 ) -> None:
-    source_path = home / "tasks" / filename
-    destination_path = destination_dir / filename
+    source_path = _task_path(home, filename)
+    destination_path = _task_path(home, filename, subdirectory=destination_subdirectory)
     if not source_path.exists():
         raise FileNotFoundError(source_path)
 

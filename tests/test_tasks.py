@@ -14,6 +14,7 @@ from omnius.tasks import (
     list_recurring_command_entries,
     load_local_task_entries,
     load_recurring_task_entries,
+    move_local_task_to_pending_approval,
     render_local_tasks_section,
     show_task_entry,
 )
@@ -21,6 +22,71 @@ from omnius.workspace import bootstrap_workspace
 
 
 class TaskParsingTests(unittest.TestCase):
+    def test_task_index_loaders_reject_filenames_outside_the_task_directory(self) -> None:
+        for path_kind in ("relative", "absolute"):
+            for loader in (load_local_task_entries, list_active_task_entries, list_completed_task_entries):
+                with self.subTest(path_kind=path_kind, loader=loader.__name__):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        home = Path(tmp) / ".omnius"
+                        bootstrap_workspace(home)
+                        external = Path(tmp) / "O00001_external.md"
+                        external.write_text("External document")
+                        (home / external.name).write_text("Workspace document")
+                        filename = "../../O00001_external.md" if path_kind == "relative" else str(external)
+                        (home / "tasks.md").write_text(
+                            f"## Active\n- O00001: Example [file: {filename}]\n\n"
+                            f"## Completed\n- O00001: Example [file: {filename}]\n"
+                        )
+
+                        with self.assertRaisesRegex(ValueError, "filename"):
+                            loader(home)
+
+    def test_completing_a_traversal_filename_preserves_the_external_document(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".omnius"
+            bootstrap_workspace(home)
+            external = Path(tmp) / "O00001_external.md"
+            external.write_text("External document")
+            (home / "tasks.md").write_text(
+                "## Active\n- O00001: External [file: ../../O00001_external.md]\n\n## Completed\n"
+            )
+            original_index = (home / "tasks.md").read_text()
+
+            with self.assertRaisesRegex(ValueError, "filename"):
+                complete_local_task(home=home, task_id="O00001")
+
+            self.assertEqual(external.read_text(), "External document")
+            self.assertEqual((home / "tasks.md").read_text(), original_index)
+
+    def test_moving_a_traversal_filename_preserves_the_external_document(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".omnius"
+            bootstrap_workspace(home)
+            external = Path(tmp) / "O00001_external.md"
+            external.write_text("External document")
+            (home / "tasks.md").write_text(
+                "## Active\n- O00001: External [file: ../../O00001_external.md]\n\n## Completed\n"
+            )
+
+            with self.assertRaisesRegex(ValueError, "filename"):
+                move_local_task_to_pending_approval(home=home, task_id="O00001", filename="../../O00001_external.md")
+
+            self.assertEqual(external.read_text(), "External document")
+
+    def test_task_index_rejects_symlinks_to_external_documents(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".omnius"
+            bootstrap_workspace(home)
+            external = Path(tmp) / "external.md"
+            external.write_text("External document")
+            (home / "tasks" / "O00001_external.md").symlink_to(external)
+            (home / "tasks.md").write_text(
+                "## Active\n- O00001: External [file: O00001_external.md]\n\n## Completed\n"
+            )
+
+            with self.assertRaisesRegex(ValueError, "filename"):
+                load_local_task_entries(home)
+
     def test_load_local_task_entries_reads_only_active_index_entries_in_order(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / ".omnius"
