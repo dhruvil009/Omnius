@@ -171,19 +171,26 @@ def dispatch_manifest(
             agent=effective_agent,
             worker_observer=worker_observer,
         )
-        _apply_task_side_effects(
-            task=task,
-            task_state=task_state,
-            workspace_home=workspace_home,
-            run_date=run_date,
-            failure_threshold=failure_threshold,
-        )
-        _write_task_cost_record_if_present(
-            workspace_home=workspace_home,
-            journal_dir=journal_dir,
-            task=task,
-            task_state=task_state,
-        )
+        # Preserve execution evidence before queue or cost bookkeeping can fail.
+        update_dispatch_log(dispatch_log_path, patch={"tasks": {task.task_id: task_state}})
+        try:
+            _apply_task_side_effects(
+                task=task,
+                task_state=task_state,
+                workspace_home=workspace_home,
+                run_date=run_date,
+                failure_threshold=failure_threshold,
+            )
+            _write_task_cost_record_if_present(
+                workspace_home=workspace_home,
+                journal_dir=journal_dir,
+                task=task,
+                task_state=task_state,
+            )
+        except Exception as exc:
+            task_state["bookkeeping_error"] = str(exc)
+            update_dispatch_log(dispatch_log_path, patch={"tasks": {task.task_id: task_state}})
+            raise
         known_total_cost_usd = _accumulate_known_cost(known_total_cost_usd, task_state.get("cost_usd"))
         consecutive_failures = 0 if task_state["status"] == "SUCCESS" else consecutive_failures + 1
         pipeline_patch: dict[str, object] = {

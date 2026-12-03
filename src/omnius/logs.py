@@ -287,9 +287,9 @@ def _attention_tasks(dispatch_log: dict[str, object]) -> list[dict[str, object]]
         if not isinstance(task, dict):
             continue
         status = task.get("status")
-        if status not in ATTENTION_STATUSES and not task.get("error") and not task.get("cleanup_error"):
+        if status not in ATTENTION_STATUSES and not any(task.get(key) for key in ("error", "cleanup_error", "bookkeeping_error")):
             continue
-        detail = task.get("error") or task.get("reason") or task.get("cleanup_error") or task.get("notes") or task.get("summary")
+        detail = task.get("error") or task.get("reason") or task.get("bookkeeping_error") or task.get("cleanup_error") or task.get("notes") or task.get("summary")
         row = {
             "id": task.get("id") or task_id,
             "title": task.get("title"),
@@ -298,7 +298,7 @@ def _attention_tasks(dispatch_log: dict[str, object]) -> list[dict[str, object]]
             "agent": task.get("agent"),
             "branch": task.get("branch"),
         }
-        for key in ("cleanup_error", "worktree_path"):
+        for key in ("cleanup_error", "bookkeeping_error", "worktree_path"):
             if task.get(key) is not None:
                 row[key] = task[key]
         rows.append(row)
