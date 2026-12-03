@@ -1,6 +1,10 @@
 import json
 import os
+import signal
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -14,10 +18,75 @@ from omnius.runners import (
     load_worker_result_schema_path,
     load_worker_result_schema_text,
 )
-from omnius.runners.base import UsageStats, normalize_runner_text_output, parse_usage_stats, usage_stats_to_dict
+from omnius.runners.base import UsageStats, normalize_runner_text_output, parse_usage_stats, run_runner_text_command, usage_stats_to_dict
 
 
 class RunnerCommandTests(unittest.TestCase):
+    def test_text_command_reaps_provider_group_on_timeout_or_interruption(self) -> None:
+        program = """import subprocess, sys, time
+child_program = '''import os, signal, sys, time
+from pathlib import Path
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path(sys.argv[1]).write_text(str(os.getpid()))
+time.sleep(30)
+'''
+subprocess.Popen([sys.executable, '-c', child_program, sys.argv[1]])
+if sys.argv[2] != 'parent-exit':
+    time.sleep(30)
+"""
+        for scenario in ("timeout", "parent-exit", "interrupt"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
+                child_pid_path = Path(tmp) / "child.pid"
+                processes = []
+                original_popen = subprocess.Popen
+
+                def spawn(*args, **kwargs):
+                    process = original_popen(*args, **kwargs)
+                    processes.append(process)
+                    if scenario == "interrupt":
+                        def interrupt(*args, **kwargs):
+                            self._wait_for_child_pid(child_pid_path)
+                            raise KeyboardInterrupt
+                        process.communicate = interrupt
+                    return process
+
+                try:
+                    with patch("omnius.runners.base.subprocess.Popen", side_effect=spawn):
+                        expected_error = KeyboardInterrupt if scenario == "interrupt" else subprocess.TimeoutExpired
+                        with self.assertRaises(expected_error):
+                            run_runner_text_command(
+                                [sys.executable, "-c", program, str(child_pid_path), scenario],
+                                timeout_seconds=1,
+                            )
+                    child_pid = self._wait_for_child_pid(child_pid_path)
+                    self.assertIsNotNone(processes[0].poll(), "provider parent was not reaped")
+                    deadline = time.monotonic() + 2
+                    while self._process_is_running(child_pid) and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertFalse(self._process_is_running(child_pid), "provider child survived cleanup")
+                finally:
+                    if child_pid_path.exists() and child_pid_path.read_text().strip():
+                        try:
+                            os.kill(int(child_pid_path.read_text()), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    for process in processes:
+                        if process.poll() is None:
+                            process.kill()
+                        process.wait(timeout=5)
+
+    def _wait_for_child_pid(self, path: Path) -> int:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if path.exists() and path.read_text().strip():
+                return int(path.read_text())
+            time.sleep(0.01)
+        self.fail("provider child did not start")
+
+    def _process_is_running(self, pid: int) -> bool:
+        probe = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True, check=False)
+        return probe.returncode == 0 and not probe.stdout.strip().startswith("Z")
+
     def test_usage_rejects_negative_and_nonfinite_costs(self) -> None:
         for cost in (-0.01, float("nan"), float("inf"), -float("inf"), 10 ** 1000):
             with self.subTest(cost=cost), self.assertRaisesRegex(ValueError, "cost_usd"):
