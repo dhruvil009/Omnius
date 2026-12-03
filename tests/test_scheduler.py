@@ -18,6 +18,18 @@ from omnius.scheduler import (
 
 
 class CronSchedulerTests(unittest.TestCase):
+    def test_cron_rejects_malformed_fields_and_embedded_newlines(self) -> None:
+        for schedule in ("60 21 * * *", "0 24 * * *", "0 21 0 * *", "0 21 * 13 *",
+                         "0 21 * * 8", "0 21 * * 4-1", "*/0 * * * *",
+                         "0, * * * *", "0 21\n* * *", "0 21 * * nope"):
+            with self.subTest(schedule=schedule), self.assertRaises(ValueError):
+                render_cron_block(schedule, ["python3", "-m", "omnius", "run"])
+
+    def test_cron_accepts_standard_lists_steps_ranges_and_names(self) -> None:
+        for schedule in ("*/15 9-17 * JAN,MAR MON-FRI", "0,30 0-23/2 1-31 1-12 0,7"):
+            with self.subTest(schedule=schedule):
+                self.assertIn(schedule, render_cron_block(schedule, ["omnius", "run"]))
+
     def test_build_scheduler_environment_includes_workspace_timezone_scheduled_marker_and_path(self) -> None:
         env = build_scheduler_environment(
             workspace_home=Path("/tmp/.omnius"),
@@ -69,6 +81,11 @@ class CronSchedulerTests(unittest.TestCase):
 
 
 class LaunchdSchedulerTests(unittest.TestCase):
+    def test_launchd_accepts_sunday_alias_without_duplicate_intervals(self) -> None:
+        self.assertEqual(translate_cron_to_launchd("0 21 * * 0,7"), [
+            {"Weekday": 0, "Hour": 21, "Minute": 0},
+        ])
+
     def test_custom_workspace_uses_user_launchagents_for_entire_lifecycle(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             user_home = Path(tmp) / "user"

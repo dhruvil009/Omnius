@@ -60,7 +60,7 @@ def render_cron_block(
     timezone: str | None = None,
     path_env: str | None = None,
 ) -> str:
-    _validate_cron_schedule(schedule)
+    validate_cron_schedule(schedule)
     command_text = " ".join(shlex.quote(part) for part in command)
     if workspace_home is None or timezone is None:
         run_text = f"cd $HOME && {command_text} >> $HOME/.omnius/logs/omnius-cron.log 2>&1"
@@ -172,7 +172,7 @@ def inspect_cron_schedule(
 
 
 def translate_cron_to_launchd(schedule: str) -> list[dict[str, int]]:
-    minute, hour, day_of_month, month, weekdays = _validate_cron_schedule(schedule)
+    minute, hour, day_of_month, month, weekdays = validate_cron_schedule(schedule)
     if day_of_month != "*" or month != "*":
         raise ValueError(
             "launchd backend supports only wildcard day-of-month and month with fixed hour/minute"
@@ -368,11 +368,44 @@ def _extract_managed_cron_block(existing: str) -> str | None:
     return None
 
 
-def _validate_cron_schedule(schedule: str) -> tuple[str, str, str, str, str]:
+def validate_cron_schedule(schedule: str) -> tuple[str, str, str, str, str]:
+    if any(character in schedule for character in ("\r", "\n", "\x00")):
+        raise ValueError("Cron expression must stay on one line")
     fields = schedule.split()
     if len(fields) != 5:
         raise ValueError("Scheduler install requires a 5-field cron expression")
+    names = (
+        {}, {}, {},
+        {name: index for index, name in enumerate(
+            ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)},
+        {name: index for index, name in enumerate(("sun", "mon", "tue", "wed", "thu", "fri", "sat"))},
+    )
+    for field, (minimum, maximum), aliases in zip(fields, ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7)), names):
+        _validate_cron_field(field, minimum=minimum, maximum=maximum, aliases=aliases)
     return fields[0], fields[1], fields[2], fields[3], fields[4]
+
+
+def _validate_cron_field(field: str, *, minimum: int, maximum: int, aliases: dict[str, int]) -> None:
+    def number(token: str) -> int:
+        if token.lower() in aliases:
+            return aliases[token.lower()]
+        if not token.isascii() or not token.isdigit():
+            raise ValueError(f"Invalid cron field: {field}")
+        value = int(token)
+        if not minimum <= value <= maximum:
+            raise ValueError(f"Cron field {field} must be between {minimum} and {maximum}")
+        return value
+
+    for item in field.split(","):
+        span, separator, step = item.partition("/")
+        if separator and (not step.isascii() or not step.isdigit() or int(step) <= 0):
+            raise ValueError(f"Invalid cron step: {item}")
+        if span == "*":
+            continue
+        start, separator, end = span.partition("-")
+        first = number(start)
+        if separator and number(end) < first:
+            raise ValueError(f"Invalid descending cron range: {span}")
 
 
 def _expand_weekday_field(field: str) -> list[int]:
@@ -397,8 +430,4 @@ def _expand_weekday_field(field: str) -> list[int]:
         values.append(int(chunk))
     if not values:
         raise ValueError("launchd backend needs at least one weekday")
-    unique = sorted(dict.fromkeys(values))
-    for value in unique:
-        if value < 0 or value > 6:
-            raise ValueError("launchd backend weekday values must be between 0 and 6")
-    return unique
+    return sorted({value % 7 for value in values})
