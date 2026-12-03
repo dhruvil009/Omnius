@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
 from pathlib import Path
+
+from omnius.status import resolve_latest_journal
 
 
 ATTENTION_STATUSES = {
@@ -221,60 +222,10 @@ def render_error_summary(payload: dict[str, object]) -> str:
 
 
 def find_latest_journal(home: Path) -> Path | None:
-    journal_root = home / "journal"
-    if not journal_root.exists():
-        return None
-    candidates: list[tuple[datetime, str, Path]] = []
-    for date_dir in journal_root.iterdir():
-        if not date_dir.is_dir():
-            continue
-        for run_dir in date_dir.iterdir():
-            if not run_dir.is_dir():
-                continue
-            dispatch_path = run_dir / "dispatch_log.json"
-            timestamp = _journal_sort_timestamp(run_dir, dispatch_path)
-            relative_key = run_dir.relative_to(journal_root).as_posix()
-            candidates.append((timestamp, relative_key, run_dir))
-    if not candidates:
-        return None
-    return max(candidates, key=lambda item: (item[0], item[1]))[2]
-
-
-def _journal_sort_timestamp(journal_dir: Path, dispatch_path: Path) -> datetime:
-    if dispatch_path.exists():
-        try:
-            payload = json.loads(dispatch_path.read_text(encoding="utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            payload = None
-        if isinstance(payload, dict):
-            pipeline = payload.get("pipeline")
-            if isinstance(pipeline, dict):
-                parsed = _parse_datetime(pipeline.get("started_at"))
-                if parsed is not None:
-                    return parsed
-    parsed_from_path = _parse_datetime(f"{journal_dir.parent.name}T{_time_from_dir_name(journal_dir.name)}")
-    return parsed_from_path or datetime.min.replace(tzinfo=timezone.utc)
-
-
-def _parse_datetime(value: object) -> datetime | None:
-    if not isinstance(value, str) or not value:
-        return None
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        return resolve_latest_journal(home)
+    except FileNotFoundError:
         return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed
-
-
-def _time_from_dir_name(name: str) -> str:
-    base = name.split("-", 1)[0]
-    if len(base) == 6 and base.isdigit():
-        return f"{base[:2]}:{base[2:4]}:{base[4:]}"
-    if len(base) == 4 and base.isdigit():
-        return f"{base[:2]}:{base[2:]}:00"
-    return "00:00:00"
 
 
 def _journal_summary(journal_dir: Path) -> dict[str, object]:

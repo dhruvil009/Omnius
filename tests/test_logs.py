@@ -14,6 +14,62 @@ from omnius.workspace import bootstrap_workspace
 
 
 class LogsTests(unittest.TestCase):
+    def test_logs_ignore_newer_directories_without_dispatch_logs(self) -> None:
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".omnius"
+            real_run = home / "journal" / "2026-05-07" / "210000"
+            real_run.mkdir(parents=True)
+            self._write_dispatch(real_run, tasks={})
+            (home / "journal" / "2026-05-08" / "210000").mkdir(parents=True)
+
+            dispatch = load_latest_dispatch_log(home)
+            summary = summarize_logs(home)
+
+            self.assertTrue(dispatch["ok"])
+            self.assertEqual(dispatch["journal_dir"], str(real_run))
+            self.assertEqual(summary["latest_journal"]["path"], str(real_run))
+
+    def test_logs_report_no_runs_when_only_empty_journal_directories_exist(self) -> None:
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".omnius"
+            (home / "journal" / "2026-05-07" / "210000").mkdir(parents=True)
+
+            dispatch = load_latest_dispatch_log(home)
+            summary = summarize_logs(home)
+
+            self.assertEqual(dispatch["error"]["code"], "no_runs")
+            self.assertIsNone(summary["latest_journal"])
+
+    def test_corrupt_newest_log_is_not_hidden_by_older_timezone_metadata(self) -> None:
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".omnius"
+            older = home / "journal" / "2026-05-07" / "210000"
+            latest = home / "journal" / "2026-05-07" / "220000"
+            older.mkdir(parents=True)
+            latest.mkdir(parents=True)
+            self._write_dispatch(older, tasks={})
+            (latest / "dispatch_log.json").write_text("{invalid", encoding="utf-8")
+
+            dispatch = load_latest_dispatch_log(home)
+
+            self.assertFalse(dispatch["ok"])
+            self.assertEqual(dispatch["journal_dir"], str(latest))
+            self.assertEqual(dispatch["error"]["code"], "malformed_dispatch_log")
+
+    def test_logs_preserve_started_at_order_over_directory_names(self) -> None:
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".omnius"
+            latest = home / "journal" / "2026-05-06" / "210000"
+            other = home / "journal" / "2026-05-07" / "210000"
+            latest.mkdir(parents=True)
+            other.mkdir(parents=True)
+            for directory, started_at in ((latest, "2026-05-08T21:00:00Z"), (other, "2026-05-07T21:00:00Z")):
+                (directory / "dispatch_log.json").write_text(
+                    json.dumps({"pipeline": {"started_at": started_at}, "tasks": {}}), encoding="utf-8"
+                )
+
+            self.assertEqual(load_latest_dispatch_log(home)["journal_dir"], str(latest))
+
     def test_summarize_logs_handles_no_runs_and_missing_scheduler_logs(self) -> None:
         with TemporaryDirectory() as tmp:
             home = Path(tmp) / ".omnius"
