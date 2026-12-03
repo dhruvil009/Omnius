@@ -158,6 +158,14 @@ def _validate_config_values(
         if repo.slug in repo_slugs:
             raise ConfigError(f"Duplicate repo slug: {repo.slug}")
         repo_slugs.add(repo.slug)
+        try:
+            absolute_repo_path = Path(repo.path).expanduser().is_absolute()
+        except RuntimeError as exc:
+            raise ConfigError("Invalid config value for repos.path: cannot expand home directory") from exc
+        if not absolute_repo_path:
+            raise ConfigError(
+                "Invalid config value for repos.path: must be an absolute path or start with ~/"
+            )
 
 
 def load_config(path: Path) -> OmniusConfig:

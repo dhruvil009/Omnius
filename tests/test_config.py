@@ -259,6 +259,20 @@ class ConfigTests(unittest.TestCase):
                     with self.assertRaisesRegex(ConfigError, "repos.slug"):
                         load_config(path)
 
+    def test_load_config_rejects_repo_paths_that_depend_on_working_directory(self) -> None:
+        for repo_path in ("", " ", ".", "example", "../example"):
+            with self.subTest(repo_path=repo_path):
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "omnius.toml"
+                    path.write_text(
+                        self._valid_config_text()
+                        + f'\n[[repos]]\nslug = "example"\npath = "{repo_path}"\n'
+                        'branch = "main"\nrole = "primary"\nlabels = []\n'
+                    )
+
+                    with self.assertRaisesRegex(ConfigError, "repos.path"):
+                        load_config(path)
+
     def test_load_config_wraps_missing_file_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
