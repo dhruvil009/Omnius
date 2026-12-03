@@ -7,10 +7,46 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from omnius.install import _detect_timezone
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
+
+
+class TimezoneDetectionTests(unittest.TestCase):
+    def test_detect_timezone_returns_a_usable_key_from_environment_or_system_files(self) -> None:
+        cases = (
+            ("Asia/Tokyo", "America/Los_Angeles", "Europe/London", "Asia/Tokyo"),
+            ("", "America/Los_Angeles", "Europe/London", "America/Los_Angeles"),
+            ("PST", "America/Los_Angeles", None, "America/Los_Angeles"),
+            ("", None, "Europe/London\n", "Europe/London"),
+            ("Invalid/Timezone", None, "Invalid/Timezone", "UTC"),
+            ("", None, None, "UTC"),
+        )
+        for tz_env, linked_key, timezone_text, expected in cases:
+            with self.subTest(tz_env=tz_env, linked_key=linked_key, timezone_text=timezone_text):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    localtime = root / "localtime"
+                    timezone_file = root / "timezone"
+                    if linked_key is not None:
+                        zone_file = root / "zoneinfo" / linked_key
+                        zone_file.parent.mkdir(parents=True)
+                        zone_file.touch()
+                        localtime.symlink_to(zone_file)
+                    if timezone_text is not None:
+                        timezone_file.write_text(timezone_text)
+
+                    def system_path(value):
+                        return {"/etc/localtime": localtime, "/etc/timezone": timezone_file}.get(value, Path(value))
+
+                    with patch.dict(os.environ, {"TZ": tz_env}), patch("omnius.install.Path", side_effect=system_path):
+                        detected = _detect_timezone()
+
+                    self.assertEqual(detected, expected)
 
 
 class InstallCommandTests(unittest.TestCase):

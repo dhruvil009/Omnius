@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import textwrap
 import tomllib
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 class ConfigError(ValueError):
@@ -121,6 +122,11 @@ def _validate_config_values(
     *,
     planner_dayprep_mode: str,
 ) -> None:
+    try:
+        ZoneInfo(global_config.timezone)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ConfigError("Invalid config value for timezone: must name an available IANA time zone") from exc
+
     if len(global_config.pipeline_cron.split()) != 5:
         raise ConfigError("Invalid config value for pipeline_cron: must be a 5-field cron expression")
 

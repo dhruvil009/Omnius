@@ -319,6 +319,16 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(ConfigError, "brainstorm"):
                 load_config(home / "omnius.toml")
 
+    def test_load_config_rejects_invalid_timezone_keys(self) -> None:
+        for timezone in ("", "Invalid/Timezone", "PST", "../UTC", "/etc/localtime"):
+            with self.subTest(timezone=timezone):
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "omnius.toml"
+                    path.write_text(self._valid_config_text().replace("America/Los_Angeles", timezone))
+
+                    with self.assertRaisesRegex(ConfigError, "timezone"):
+                        load_config(path)
+
     def _valid_config_text(self, **overrides: object) -> str:
         values: dict[str, object] = {
             "pipeline_budget_minutes": 540,

@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from omnius.config import (
     ConfigError,
@@ -243,18 +244,30 @@ def _prompt_with_default(prompt: str, default: str) -> str:
 
 def _detect_timezone() -> str:
     tz_env = os.environ.get("TZ")
-    if tz_env:
+    if tz_env and _is_timezone_key(tz_env):
         return tz_env
-    tzinfo = datetime.now().astimezone().tzinfo
-    if tzinfo is not None and hasattr(tzinfo, "key"):
-        key = getattr(tzinfo, "key")
-        if isinstance(key, str) and key:
+    try:
+        localtime = str(Path("/etc/localtime").resolve(strict=True))
+        key = localtime.rpartition("/zoneinfo/")[2]
+        if key and _is_timezone_key(key):
             return key
-    if tzinfo is not None:
-        tz_name = tzinfo.tzname(datetime.now())
-        if tz_name:
-            return tz_name
+    except (OSError, RuntimeError):
+        pass
+    try:
+        key = Path("/etc/timezone").read_text(encoding="utf-8").strip()
+        if _is_timezone_key(key):
+            return key
+    except (OSError, UnicodeDecodeError):
+        pass
     return "UTC"
+
+
+def _is_timezone_key(value: str) -> bool:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError):
+        return False
+    return True
 
 
 def _infer_runner() -> str | None:
