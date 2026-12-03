@@ -115,7 +115,9 @@ def choose_planner_response(*, planner_output: str, fallback_manifest_response: 
     ).response_text
 
 
-def choose_planner_response_with_metadata(*, planner_output: str, fallback_manifest_response: str) -> PlannerResponseSelection:
+def choose_planner_response_with_metadata(
+    *, planner_output: str, fallback_manifest_response: str, task_time_limits: dict[str, int] | None = None,
+) -> PlannerResponseSelection:
     try:
         manifest = parse_planner_response(planner_output)
     except json.JSONDecodeError:
@@ -138,6 +140,12 @@ def choose_planner_response_with_metadata(*, planner_output: str, fallback_manif
             used_runner_output=False,
             fallback_reason=f"invalid_manifest: {exc}",
         )
+    if task_time_limits:
+        for task in manifest["tasks"]:
+            limit = task_time_limits.get(task["source_ref"])
+            if limit is not None:
+                task["max_time_minutes"] = min(task["max_time_minutes"], limit)
+        planner_output = json.dumps(manifest, indent=2) + "\n"
     return PlannerResponseSelection(response_text=planner_output, used_runner_output=True, fallback_reason=None)
 
 
@@ -158,7 +166,7 @@ def build_local_manifest_tasks(
                 source_ref=str(Path("tasks") / entry.filename),
                 filename=entry.filename,
                 agent=entry.agent,
-                max_time_minutes=default_task_budget_minutes,
+                max_time_minutes=entry.max_time_minutes or default_task_budget_minutes,
                 complexity="small",
                 priority=3,
                 source="local_queue",

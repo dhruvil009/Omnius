@@ -35,6 +35,7 @@ class LocalTaskEntry:
     filename: str
     body: str
     agent: str | None = None
+    max_time_minutes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,7 @@ def _load_local_task_entries(home: Path) -> list[LocalTaskEntry]:
                 filename=filename,
                 body=body,
                 agent=_parse_agent(metadata.get("agent"), task_id=match.group("task_id")),
+                max_time_minutes=_parse_max_time_minutes(metadata.get("max_time_minutes"), task_id=match.group("task_id")),
             )
         )
 

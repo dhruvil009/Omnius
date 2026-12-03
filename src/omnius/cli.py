@@ -517,6 +517,18 @@ def run_command(_args: argparse.Namespace) -> int:
             planner_selection = choose_planner_response_with_metadata(
                 planner_output=planner_invocation.plan_text,
                 fallback_manifest_response=synthesized_planner_response,
+                task_time_limits={
+                    **{
+                        f"tasks/{entry.filename}": entry.max_time_minutes
+                        for entry in prefetch_snapshot.local_task_entries
+                        if entry.max_time_minutes is not None
+                    },
+                    **{
+                        f"tasks/recurring/{entry.filename}": entry.max_time_minutes
+                        for entry in prefetch_snapshot.due_recurring_task_entries
+                        if entry.max_time_minutes is not None
+                    },
+                },
             )
             planner_response = planner_selection.response_text
             (journal_dir / "planner_response.json").write_text(planner_response, encoding="utf-8")

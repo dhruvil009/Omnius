@@ -41,6 +41,16 @@ def _run_concurrent_task_updates(home: Path, start, results, operations: list[tu
 
 
 class TaskParsingTests(unittest.TestCase):
+    def test_local_task_loader_rejects_invalid_time_limits(self) -> None:
+        for budget in ("0", "-1", "1.5", "invalid"):
+            with self.subTest(budget=budget), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                bootstrap_workspace(home)
+                task = add_local_task(home=home, title="Quick task", repo_slug="example", body="work", max_time_minutes=1)
+                task.path.write_text(task.path.read_text().replace("max_time_minutes: 1", f"max_time_minutes: {budget}"))
+                with self.assertRaisesRegex(ValueError, "max_time_minutes"):
+                    load_local_task_entries(home)
+
     def test_task_index_loaders_reject_filenames_outside_the_task_directory(self) -> None:
         for path_kind in ("relative", "absolute"):
             for loader in (load_local_task_entries, list_active_task_entries, list_completed_task_entries):

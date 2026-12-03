@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+import tempfile
 import importlib.resources
 import unittest
 from unittest.mock import patch
@@ -13,7 +15,8 @@ from omnius.planner import (
     parse_planner_response,
     validate_manifest,
 )
-from omnius.tasks import LocalTaskEntry, RecurringTaskEntry
+from omnius.tasks import LocalTaskEntry, RecurringTaskEntry, add_local_task, load_local_task_entries
+from omnius.workspace import bootstrap_workspace
 
 
 class PlannerTests(unittest.TestCase):
@@ -463,6 +466,34 @@ class PlannerTests(unittest.TestCase):
         )
 
         self.assertEqual(manifest_tasks[0]["type"], "research")
+
+    def test_local_task_time_limit_survives_fallback_planning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            bootstrap_workspace(home)
+            add_local_task(home=home, title="Quick task", repo_slug="example", body="work", max_time_minutes=1)
+            tasks = build_manifest_tasks(
+                local_entries=load_local_task_entries(home), recurring_entries=[], default_task_budget_minutes=120,
+            )
+            self.assertEqual(tasks[0]["max_time_minutes"], 1)
+
+    def test_planner_cannot_extend_explicit_task_time_limits(self) -> None:
+        tasks = build_manifest_tasks(
+            local_entries=[LocalTaskEntry("O00001", "O00001_quick.md", "---\ntitle: Quick\nrepo: example\n---\n")],
+            recurring_entries=[], default_task_budget_minutes=120,
+        )
+        for planner_budget, expected in ((120, 5), (2, 2)):
+            with self.subTest(planner_budget=planner_budget):
+                response = json.dumps({
+                    "run_date": "2026-12-02", "journal_dir": "/tmp/journal", "summary": "Work",
+                    "tasks": [{**tasks[0], "max_time_minutes": planner_budget}], "skipped": [], "notes": "",
+                })
+                selection = choose_planner_response_with_metadata(
+                    planner_output=response, fallback_manifest_response="unused",
+                    task_time_limits={"tasks/O00001_quick.md": 5},
+                )
+                self.assertTrue(selection.used_runner_output)
+                self.assertEqual(json.loads(selection.response_text)["tasks"][0]["max_time_minutes"], expected)
 
     def test_build_manifest_tasks_rejects_unsupported_local_task_type(self) -> None:
         with self.assertRaisesRegex(ValueError, "type"):
