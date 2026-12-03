@@ -612,7 +612,7 @@ def _resolve_workspace_home() -> Path:
     raw_home = os.environ.get("OMNIUS_HOME")
     if not raw_home:
         return (Path.home() / ".omnius").expanduser()
-    return Path(raw_home).expanduser().resolve()
+    return Path(raw_home).expanduser().absolute()
 
 
 def status_command(args: argparse.Namespace) -> int:
