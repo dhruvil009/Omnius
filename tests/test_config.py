@@ -246,7 +246,7 @@ class ConfigTests(unittest.TestCase):
                 load_config(path)
 
     def test_load_config_rejects_unusable_repo_slugs(self) -> None:
-        for slug in ("", " ", " example", "example ", "example\\nother"):
+        for slug in ("", " ", " example", "example ", "example\\nother", "example\u0085other", "example\u2028other", "example\u2029other"):
             with self.subTest(slug=slug):
                 with tempfile.TemporaryDirectory() as tmp:
                     path = Path(tmp) / "omnius.toml"

@@ -149,7 +149,8 @@ def _validate_config_values(
     repo_slugs: set[str] = set()
     for repo in repos:
         if not repo.slug or repo.slug != repo.slug.strip() or any(
-            ord(character) < 32 or ord(character) == 127 for character in repo.slug
+            ord(character) < 32 or ord(character) == 127 or character in "\u0085\u2028\u2029"
+            for character in repo.slug
         ):
             raise ConfigError(
                 "Invalid config value for repos.slug: must be nonempty without "
